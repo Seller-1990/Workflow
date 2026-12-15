@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from sqlalchemy import or_
+from sqlalchemy import or_, select
 
 from models import (
     RecentWorkflow,
@@ -30,25 +30,12 @@ def delete_workflow_impl(workflow_id: int, *, get_session: Callable) -> bool:
         if not workflow_row:
             return False
 
-        step_ids = [
-            row.id for row in session.query(Step.id).filter(Step.workflow_id == workflow_id)
-        ]
-        history_ids = [
-            row.id
-            for row in session.query(RunHistory.id).filter(
-                RunHistory.workflow_id == workflow_id
-            )
-        ]
-
-        step_log_filters = []
-        if history_ids:
-            step_log_filters.append(StepLog.run_history_id.in_(history_ids))
-        if step_ids:
-            step_log_filters.append(StepLog.step_id.in_(step_ids))
-        if step_log_filters:
-            session.query(StepLog).filter(or_(*step_log_filters)).delete(
-                synchronize_session=False
-            )
+        # Keep large histories inside SQLite instead of expanding an unbounded IN list.
+        step_ids = select(Step.id).where(Step.workflow_id == workflow_id)
+        history_ids = select(RunHistory.id).where(RunHistory.workflow_id == workflow_id)
+        session.query(StepLog).filter(
+            or_(StepLog.run_history_id.in_(history_ids), StepLog.step_id.in_(step_ids))
+        ).delete(synchronize_session=False)
 
         for model in (RunHistory, WorkflowVersion, Step, WorkflowStage):
             session.query(model).filter(model.workflow_id == workflow_id).delete(

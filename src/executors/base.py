@@ -47,28 +47,26 @@ class BaseExecutor(ABC):
         cancel_event: threading.Event = None,
         check_interval: float = 0.5
     ) -> tuple[bool, bool]:
-        """统一的取消感知等待
-
-        Args:
-            proc: subprocess.Popen 进程对象
-            timeout: 超时时间（秒）
-            cancel_event: 取消事件，设置后应尽早中断（在等待间隔上阻塞，
-                set 后立即唤醒，取消感知延迟不再受 check_interval 限制）
-            check_interval: 检查间隔（秒）
-
-        Returns:
-            tuple[bool, bool]: (是否正常结束, 是否被取消)
-            - (True, False): 进程正常结束
-            - (True, True): 进程被取消中断
-            - (False, False): 进程超时
-        """
-        start = time.monotonic()
+        """返回 (未超时, 已取消)。timeout=0 表示不限时，检查超时前先确认进程状态。"""
+        if cancel_event is None:
+            try:
+                proc.wait(timeout=timeout or None)
+            except subprocess.TimeoutExpired:
+                return False, False
+            return True, False
+        deadline = time.monotonic() + timeout if timeout else None
+        # 短脚本尽早收尾，长任务逐步回到正常轮询频率。取消始终能唤醒等待。
+        interval = min(0.01, check_interval)
         while proc.poll() is None:
-            if cancel_event and cancel_event.wait(check_interval):
-                return (True, True)  # 被取消（wait 返回 True = 事件已 set）
-            if timeout and time.monotonic() - start > timeout:
-                return (False, False)  # 超时
-        return (True, False)  # 进程正常结束
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False, False
+                interval = min(interval, remaining)
+            if cancel_event.wait(interval):
+                return True, True
+            interval = min(interval * 2, check_interval)
+        return True, False
 
     @staticmethod
     def sleep_with_cancel(

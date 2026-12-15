@@ -46,14 +46,13 @@ class WorkflowConfigPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
 
-        self.group = CollapsibleSection("配置", collapsed=False, header_height=44, title_font_size=16, title_weight=700)
+        self.group = CollapsibleSection("工作流配置", collapsed=False, header_height=44, title_font_size=16, title_weight=700)
         self.group.btn_toggle.hide()
         self.group.collapsed_changed.connect(lambda c: setattr(self, "_is_collapsed", c))
         self.group.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
         content_layout = self.group.body_layout
         content_layout.setSpacing(12)
 
-        # U-P3-7: 统一表单 label 宽度 + 右对齐，消除 12 个 QLabel 自适应导致的对齐错乱
         def _form_label(text: str) -> QLabel:
             lbl = QLabel(text)
             lbl.setFixedWidth(76)
@@ -69,7 +68,7 @@ class WorkflowConfigPanel(QWidget):
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
+        grid.setVerticalSpacing(12)
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
@@ -80,14 +79,15 @@ class WorkflowConfigPanel(QWidget):
         self.edit_name = QLineEdit()
         self.edit_name.setFixedHeight(30)
         self.edit_name.setToolTip("当前工作流在左侧列表和运行历史中显示的名称")
-        grid.addWidget(_form_label("名称"), row, 0)
+        grid.addWidget(_form_label("工作流名称"), row, 0)
         grid.addWidget(self.edit_name, row, 1)
 
         self.combo_theme = QComboBox()
         self.combo_theme.setFixedHeight(30)
-        self.combo_theme.addItems(["default", "print_bw"])
+        self.combo_theme.addItem("默认", "default")
+        self.combo_theme.addItem("黑白打印", "print_bw")
         self.combo_theme.setToolTip("图表类步骤使用的默认主题")
-        grid.addWidget(_form_label("主题"), row, 2)
+        grid.addWidget(_form_label("图表主题"), row, 2)
         grid.addWidget(self.combo_theme, row, 3)
         row += 1
 
@@ -97,6 +97,7 @@ class WorkflowConfigPanel(QWidget):
         self.check_use_steps.setVisible(False)  # 隐藏此选项，保留后端兼容性
 
         self.check_parallel = QCheckBox("启用")
+        self.check_parallel.setAccessibleName("自动并行")
         self.check_parallel.setToolTip("工作流级自动并行：同一阶段内依赖满足的普通步骤可并行执行")
         grid.addWidget(_form_label("自动并行"), row, 0)
         grid.addWidget(self.check_parallel, row, 1)
@@ -106,43 +107,42 @@ class WorkflowConfigPanel(QWidget):
         self.spin_workers.setRange(1, 64)
         self.spin_workers.setValue(2)
         self.spin_workers.setToolTip("同时运行的最大步骤数量")
-        grid.addWidget(_form_label("并行数"), row, 2)
+        grid.addWidget(_form_label("最大并行数"), row, 2)
         grid.addWidget(self.spin_workers, row, 3)
         row += 1
 
-        grid.addWidget(_section_title("通知"), row, 0, 1, 4)
+        grid.addWidget(_section_title("钉钉通知"), row, 0, 1, 4)
         row += 1
 
         self.check_notify = QCheckBox("启用")
+        self.check_notify.setAccessibleName("运行通知")
         self.check_notify.setToolTip("工作流完成、失败或取消时发送钉钉通知")
-        grid.addWidget(_form_label("通知"), row, 0)
+        grid.addWidget(_form_label("运行通知"), row, 0)
         grid.addWidget(self.check_notify, row, 1)
         row += 1
 
-        # Webhook 多选列表
         self.webhook_list = QComboBox()
         self.webhook_list.setFixedHeight(30)
+        self.webhook_list.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.webhook_list.setPlaceholderText("选择钉钉机器人（在 Webhook 管理中配置）")
         self.webhook_list.setToolTip("选择通知要使用的钉钉机器人")
         grid.addWidget(_form_label("机器人"), row, 0)
         grid.addWidget(self.webhook_list, row, 1, 1, 3)
         row += 1
-        
-        # 消息模板
+
         self.edit_template = QLineEdit()
         self.edit_template.setFixedHeight(30)
         self.edit_template.setPlaceholderText("{工作流名称} - {状态} - 编号={运行编号}")
         self.edit_template.setToolTip("通知正文模板，可使用下方变量")
-        grid.addWidget(_form_label("模板"), row, 0)
+        grid.addWidget(_form_label("消息模板"), row, 0)
         grid.addWidget(self.edit_template, row, 1, 1, 3)
         row += 1
-        
-        # 模板变量提示
+
         self._template_hint = QLabel("可用变量：{工作流名称} / {状态} / {运行编号}")
+        self._template_hint.setWordWrap(True)
         self._template_hint.setToolTip(get_template_variables_help())
         self._template_hint.setStyleSheet(f"color: {get_colors(self._dark)['text_tertiary']}; font-size: 11px;")
         grid.addWidget(self._template_hint, row, 1, 1, 3)
-        row += 1
 
         content_layout.addLayout(grid)
 
@@ -180,10 +180,11 @@ class WorkflowConfigPanel(QWidget):
         self._apply_enabled_state()
 
     def _apply_enabled_state(self):
-        self.group.body.setEnabled(self._edit_enabled)
+        editable = self._edit_enabled and self._workflow_id is not None
+        self.group.body.setEnabled(editable)
         self.group.set_collapsed(False)
         self.group.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Maximum)
-        self.btn_save.setEnabled(self._edit_enabled)
+        self.btn_save.setEnabled(editable)
         self.btn_save.setToolTip("保存当前工作流配置" if self._edit_enabled else "保存配置（需要先开启编辑）")
 
     def _load_webhook_list(self):
@@ -233,11 +234,8 @@ class WorkflowConfigPanel(QWidget):
         self._suppress_dirty = True
         try:
             self.edit_name.setText(wf.name)
-            idx = self.combo_theme.findText(wf.chart_theme or "default")
-            if idx >= 0:
-                self.combo_theme.setCurrentIndex(idx)
-            else:
-                self.combo_theme.setCurrentText("default")
+            idx = self.combo_theme.findData(wf.chart_theme)
+            self.combo_theme.setCurrentIndex(max(0, idx))
 
             self.check_parallel.setChecked(bool(wf.parallel_enabled))
             self.spin_workers.setValue(int(wf.max_workers or 2))
@@ -298,7 +296,7 @@ class WorkflowConfigPanel(QWidget):
 
         # 获取选中的 webhook ID
         webhook_id = self.webhook_list.currentData()
-        
+
         notify_config = {
             "enabled": self.check_notify.isChecked(),
             "webhook_id": webhook_id,
@@ -309,7 +307,7 @@ class WorkflowConfigPanel(QWidget):
             update_workflow(
                 self._workflow_id,
                 name=self.edit_name.text().strip(),
-                chart_theme=self.combo_theme.currentText(),
+                chart_theme=self.combo_theme.currentData(),
                 parallel_enabled=self.check_parallel.isChecked(),
                 max_workers=self.spin_workers.value(),
                 notify_config=json.dumps(notify_config, ensure_ascii=False),

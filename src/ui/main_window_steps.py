@@ -5,8 +5,6 @@ from __future__ import annotations
 
 import logging
 
-from PySide6.QtCore import QTimer
-
 from database import get_step_by_id, list_stages
 
 logger = logging.getLogger(__name__)
@@ -87,14 +85,15 @@ def reload_steps_views(
                 window.lbl_inspector_title.setText(step.name)
         except RECOVERABLE_UI_ERRORS as exc:
             logger.warning("恢复步骤 Inspector 标题失败: step_id=%s, error=%s", step_id, exc)
-        stage_uid = fallback_stage_uid
-        if stage_uid is None:
-            try:
-                stage_uid = window.step_table.get_stage_uid_for_step(int(step_id))
-            except RECOVERABLE_UI_ERRORS as exc:
-                logger.warning("恢复步骤阶段上下文失败: step_id=%s, error=%s", step_id, exc)
-                stage_uid = None
-        window.run_control.set_selected_step(int(step_id), stage_uid)
+        try:
+            stage_uid = window.step_table.get_stage_uid_for_step(int(step_id))
+            if stage_uid is None:
+                stage_uid = fallback_stage_uid
+        except RECOVERABLE_UI_ERRORS as exc:
+            logger.warning("恢复步骤阶段上下文失败: step_id=%s, error=%s", step_id, exc)
+            stage_uid = fallback_stage_uid
+        window.run_control.set_selected_step(int(step_id), stage_uid or None)
         window.log_panel.set_context(workflow_id=workflow_id, step_id=int(step_id))
 
-    QTimer.singleShot(0, lambda sid=restore_step_id, stage_uid=restore_stage_uid: restore_step_context(sid, stage_uid))
+    # Both views are populated. A queued restore can overtake the next user selection.
+    restore_step_context(restore_step_id, restore_stage_uid)

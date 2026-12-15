@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
 from database_import_validation import (
@@ -59,8 +60,8 @@ def import_from_json_impl(
     with open(json_path, "r", encoding="utf-8") as f:
         data = validate_import_payload(json.load(f))
 
-    webhooks_data = data.get("webhooks", [])
-    workflows_data = data.get("workflows", [])
+    webhooks_data = data.get("webhooks") or []
+    workflows_data = data.get("workflows") or []
     result = ImportResult()
 
     with get_session() as session:
@@ -71,9 +72,8 @@ def import_from_json_impl(
             warnings=result.warnings,
         )
 
-        existing_uids = {
-            uid for (uid,) in session.query(Workflow.uid).all()
-        }
+        existing_uids = set(session.scalars(select(Workflow.uid)))
+        used_stage_uids: set[str] | None = None
 
         for wf_data in workflows_data:
             workflow_uid = _workflow_import_uid(wf_data, generate_uid)
@@ -98,22 +98,24 @@ def import_from_json_impl(
             session.add(workflow)
             session.flush()
 
-            stage_uid_set, stage_uid_map = _import_stages(
-                session,
-                workflow.id,
-                wf_data.get("stages", []),
-                generate_uid,
-                ensure_default_stage,
-            )
-            default_stage = ensure_default_stage(session, workflow.id)
-            stage_uid_set.add(default_stage.uid)
+            stages = wf_data.get("stages")
+            if stages:
+                if used_stage_uids is None:
+                    used_stage_uids = set(session.scalars(select(WorkflowStage.uid)))
+                stage_uid_map, default_stage_uid = _import_stages(
+                    session, workflow.id, stages, generate_uid, used_stage_uids
+                )
+            else:
+                stage_uid_map = {}
+                default_stage_uid = ensure_default_stage(session, workflow.id).uid
+                if used_stage_uids is not None:
+                    used_stage_uids.add(default_stage_uid)
             _import_steps(
                 session,
                 workflow.id,
-                wf_data.get("steps", []),
-                stage_uid_set,
+                wf_data.get("steps") or [],
                 stage_uid_map,
-                default_stage.uid,
+                default_stage_uid,
                 generate_uid,
             )
             result.imported_count += 1
@@ -312,13 +314,14 @@ def _update_existing_webhook(
 
 
 def _build_workflow(wf_data: dict, workflow_uid: str) -> Workflow:
+    parallel = wf_data.get("parallel") or {}
     return Workflow(
         uid=workflow_uid,
-        name=wf_data.get("name", "未命名工作流"),
+        name=wf_data.get("name") if wf_data.get("name") is not None else "未命名工作流",
         description=wf_data.get("description") or "",
         chart_theme=wf_data.get("chart_theme", "default"),
-        parallel_enabled=wf_data.get("parallel", {}).get("enabled", False),
-        max_workers=wf_data.get("parallel", {}).get("max_workers", 2),
+        parallel_enabled=parallel.get("enabled", False),
+        max_workers=parallel.get("max_workers", 2),
     )
 
 
@@ -377,64 +380,50 @@ def _apply_notify_config(
 def _import_stages(
     session: Session,
     workflow_id: int,
-    stages_data,
+    stages_data: list[dict],
     generate_uid: Callable[[], str],
-    ensure_default_stage: Callable[[Session, int], WorkflowStage],
-) -> tuple[set[str], dict[str, str]]:
-    stage_uid_set: set[str] = set()
+    used_stage_uids: set[str],
+) -> tuple[dict[str, str], str]:
+    rows = []
     stage_uid_map: dict[str, str] = {}
-    if isinstance(stages_data, list) and stages_data:
-        for idx, st in enumerate(stages_data):
-            if not isinstance(st, dict):
-                continue
-            import_uid = (st.get("uid") or "").strip() or generate_uid()
-            st_uid = import_uid
-            st_name = (st.get("name") or "").strip() or f"阶段 {idx + 1}"
-            st_order = int(st.get("order") if st.get("order") is not None else idx)
-            st_color = (st.get("color") or None) or None
-            if session.query(WorkflowStage).filter(WorkflowStage.uid == st_uid).first():
-                st_uid = generate_uid()
-            stage_uid_map[import_uid] = st_uid
-            session.add(
-                WorkflowStage(
-                    uid=st_uid,
-                    workflow_id=workflow_id,
-                    name=st_name,
-                    order=st_order,
-                    color=st_color,
-                )
-            )
-            stage_uid_set.add(st_uid)
-        session.flush()
-    else:
-        stage_uid_set.add(ensure_default_stage(session, workflow_id).uid)
-    return stage_uid_set, stage_uid_map
+    for idx, stage in enumerate(stages_data):
+        source_uid = (stage.get("uid") or "").strip()
+        uid = source_uid
+        while not uid or uid in used_stage_uids:
+            uid = generate_uid()
+        used_stage_uids.add(uid)
+        # UID 在全库唯一，步骤只引用本工作流，重复的源 UID 沿用最后一次映射。
+        stage_uid_map[uid] = uid
+        if source_uid:
+            stage_uid_map[source_uid] = uid
+        rows.append({
+            "uid": uid,
+            "workflow_id": workflow_id,
+            "name": (stage.get("name") or "").strip() or f"阶段 {idx + 1}",
+            "order": stage.get("order", idx),
+            "color": stage.get("color") or None,
+        })
+    session.execute(WorkflowStage.__table__.insert(), rows)
+    # 默认阶段按创建顺序选取，与显示顺序 order 无关。
+    return stage_uid_map, rows[0]["uid"]
 
 
 def _import_steps(
     session: Session,
     workflow_id: int,
-    steps_data,
-    stage_uid_set: set[str],
+    steps_data: list[dict],
     stage_uid_map: dict[str, str],
     default_stage_uid: str,
     generate_uid: Callable[[], str],
 ) -> None:
-    if not isinstance(steps_data, list):
-        return
     for idx, step_data in enumerate(steps_data):
-        if not isinstance(step_data, dict):
-            continue
         stage_uid_in = (step_data.get("stage_uid") or "").strip()
-        stage_uid = stage_uid_map.get(stage_uid_in, stage_uid_in) if stage_uid_in else default_stage_uid
-        if stage_uid not in stage_uid_set:
-            stage_uid = default_stage_uid
         step = Step(
             workflow_id=workflow_id,
-            uid=step_data.get("id", generate_uid()),
+            uid=step_data.get("id") or generate_uid(),
             order=idx,
-            name=step_data.get("name", f"步骤 {idx + 1}"),
-            stage_uid=stage_uid,
+            name=step_data.get("name") if step_data.get("name") is not None else f"步骤 {idx + 1}",
+            stage_uid=stage_uid_map.get(stage_uid_in, default_stage_uid),
             step_type=step_data.get("step_type", "python"),
             script_path=step_data.get("script", ""),
             cwd=step_data.get("cwd", ""),

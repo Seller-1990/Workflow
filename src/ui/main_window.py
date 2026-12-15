@@ -21,8 +21,10 @@ from database import (
 )
 from engine import WorkflowEngine
 from ui.theme import msg_information, msg_warning, msg_critical, msg_question
+from ui.workspace_controls import refresh_edit_actions, update_run_target
 from ui.webhook_manager import WebhookManagerDialog
 from ui.json_actions import export_json_action, import_json_action
+from ui import plan_view_controller
 from ui import dirty_guard, main_window_setup, main_window_steps, panel_controller, run_dispatch, run_lifecycle_controller
 
 
@@ -63,10 +65,8 @@ class MainWindow(QMainWindow):
         self._apply_theme()
 
         self._set_edit_mode(False)
-        # V9.3：_set_edit_mode 对初值短路，这里显式初始化保存按钮置灰（与切换编辑开关后的表现一致）
-        self.btn_save.setEnabled(False)
+        update_run_target(self, False)
 
-        # 任务2：首次启动弹一次性引导气泡，指向 command bar 的编辑开关
         if not settings.value("edit_mode_guide_shown", False, type=bool):
             QTimer.singleShot(500, self._show_edit_mode_guide)
 
@@ -85,13 +85,7 @@ class MainWindow(QMainWindow):
         return main_window_setup.create_plan_switch(self)
 
     def _set_plan_view(self, index: int):
-        self.plan_stack.setCurrentIndex(index)
-        for btn, stack_index in getattr(self, "_view_buttons", []):
-            btn.setObjectName("ViewSwitchActive" if stack_index == index else "ViewSwitch")
-            btn.style().unpolish(btn)
-            btn.style().polish(btn)
-        if index == 0 and hasattr(self, "workbench_board"):
-            self.workbench_board.refresh_after_view_shown()
+        plan_view_controller.set_plan_view(self, index)
         # V9：持久化编排视图索引（启动时 _restore_ui_state 调用也会走这里，重复写无害）
         try:
             from ui.ui_state import save_plan_view_current
@@ -124,17 +118,14 @@ class MainWindow(QMainWindow):
 
     def _set_edit_mode(self, enabled: bool):
         enabled = bool(enabled)
-        if self._edit_mode == enabled:
-            return
         self._edit_mode = enabled
         self.workflow_list.set_edit_enabled(self._edit_mode)
         self.workflow_config.set_edit_enabled(self._edit_mode)
         self.step_table.set_edit_enabled(self._edit_mode)
-        self.workbench_board.set_edit_enabled(self._edit_mode)
         self.step_editor.set_edit_enabled(self._edit_mode)
 
         self.statusbar.showMessage("编辑模式：开启" if self._edit_mode else "编辑模式：关闭（防误操作）", 5000)
-        self.btn_save.setEnabled(self._edit_mode)
+        refresh_edit_actions(self)
 
     def _show_edit_mode_guide(self):
         """任务2：首次启动引导气泡，指向编辑开关"""
@@ -152,8 +143,8 @@ class MainWindow(QMainWindow):
     def _require_edit_mode(self, action_name: str) -> bool:
         if self._edit_mode:
             return True
-        self.statusbar.showMessage(f"{action_name}：请先开启左侧「编辑」开关", 5000)
-        msg_information(self, self._dark_mode, "需要开启编辑", f"{action_name} 前请先开启左侧「编辑」开关。")
+        self.statusbar.showMessage(f"{action_name}：请先开启顶部「编辑」开关", 5000)
+        msg_information(self, self._dark_mode, "需要开启编辑", f"{action_name} 前请先开启顶部「编辑」开关。")
         return False
 
     def is_edit_mode(self) -> bool:
@@ -166,7 +157,7 @@ class MainWindow(QMainWindow):
         self.workflow_list.create_workflow()
 
     def _action_save(self):
-        if not self._require_edit_mode("保存"):
+        if not self.step_table.isEnabled() or not self._require_edit_mode("保存"):
             return
         self._save_current()
 
@@ -245,13 +236,12 @@ class MainWindow(QMainWindow):
         self.log_panel.set_context(workflow_id=workflow_id, step_id=None)
 
         self.step_editor.clear()
-
+        self.run_control.set_selected_step(None, self.workbench_board.selected_stage_uid() or None)
         if workflow:
             self.statusbar.showMessage(f"当前工作流: {workflow.name}", 5000)
-            self.lbl_inspector_kind.setText("Inspector")
-            self.lbl_inspector_title.setText("选择步骤或阶段")
-            # 任务4：选中工作流后填充 Inspector 空白状态
-            self.step_editor.show_empty_state(workflow_id)
+            self.lbl_inspector_kind.setText("工作流概览")
+            self.lbl_inspector_title.setText(workflow.name)
+            self.step_editor.show_empty_state(workflow_id, steps=steps, stages=stages)
 
     def _async_load_history(self, workflow_id: int) -> None:
         if workflow_id != self._current_workflow_id:
@@ -375,6 +365,7 @@ class MainWindow(QMainWindow):
     def _refresh_run_lock_panels(self) -> None:
         """R5-#1 / R6-#1: 运行锁面板守卫与后台运行指示器（实现在 ui.run_lifecycle_controller）。"""
         run_lifecycle_controller.refresh_run_lock_panels(self)
+        refresh_edit_actions(self)
 
     def _on_bg_running_label_clicked(self, _event) -> None:
         """R6-#1: 点击「后台运行」标签切回运行中的工作流（实现在 ui.run_lifecycle_controller）。"""
@@ -389,6 +380,9 @@ class MainWindow(QMainWindow):
             self.step_table.clear()
             self.workbench_board.clear()
             self.step_editor.clear()
+            self.run_control.set_selected_step(None, None)
+            self.lbl_inspector_kind.setText("工作流概览")
+            self.lbl_inspector_title.setText("选择步骤或阶段")
             self.run_history.clear()
             self.log_panel.set_context(workflow_id=None, step_id=None)
             self._refresh_workbench_header(None)
@@ -398,6 +392,7 @@ class MainWindow(QMainWindow):
     ):
         if not workflow_id:
             self.lbl_workflow_title.setText("请选择工作流")
+            update_run_target(self, False)
             self.lbl_workflow_meta.setText("0 阶段 · 0 步 · 未运行")
             return
         # P1-B: 切换工作流路径已由 _switch_workflow 预加载并传入，其余调用点回退自查。
@@ -405,6 +400,7 @@ class MainWindow(QMainWindow):
         stages = list_stages(workflow_id) if stages is None else stages
         steps = get_steps_by_workflow(workflow_id) if steps is None else steps
         self.lbl_workflow_title.setText(workflow.name if workflow else f"工作流 #{workflow_id}")
+        update_run_target(self, bool(steps))
         parallel = "自动并行" if (workflow and workflow.parallel_enabled) else "串行"
         self.lbl_workflow_meta.setText(f"{len(stages)} 阶段 · {len(steps)} 步 · {parallel}")
 
@@ -413,17 +409,9 @@ class MainWindow(QMainWindow):
         if not stage_uid:
             return
         current_step_id = getattr(self.step_editor, "_step_id", None)
-        selected_stage_uid = None
-        step_table_selection = {}
-        try:
-            step_table_selection = self.step_table.get_selection_snapshot()
-        except Exception:
-            step_table_selection = {}
-        try:
-            selected_stage_uid = self.workbench_board.selected_stage_uid()
-        except Exception:
-            selected_stage_uid = step_table_selection.get("stage_uid")
-        if not current_step_id and selected_stage_uid == stage_uid:
+        # 发出信号的视图已更新，另一视图仍保留上次选择。
+        if (not current_step_id and self.workbench_board.selected_stage_uid() == stage_uid
+                and self.step_table.get_selection_snapshot().get("stage_uid") == stage_uid):
             return
         if not self._confirm_discard_unsaved(reason="switch_stage", new_target=stage_uid):
             return
@@ -456,7 +444,9 @@ class MainWindow(QMainWindow):
     def _on_add_step_requested(self, stage_uid: str):
         if not self._current_workflow_id:
             return
-        if not self._require_edit_mode("添加步骤"):
+        if not self.step_table.isEnabled() or not self._require_edit_mode("添加步骤"):
+            return
+        if not self._confirm_discard_unsaved(reason="switch_step", new_target=None):
             return
         try:
             steps = get_steps_by_workflow(self._current_workflow_id)
@@ -480,7 +470,9 @@ class MainWindow(QMainWindow):
     def _on_add_stage_requested(self, stage_uid: str):
         if not self._current_workflow_id:
             return
-        if not self._require_edit_mode("新增阶段"):
+        if not self.step_table.isEnabled() or not self._require_edit_mode("新增阶段"):
+            return
+        if not self._confirm_discard_unsaved(reason="switch_stage", new_target=None):
             return
         try:
             stages = list_stages(self._current_workflow_id)
@@ -555,11 +547,9 @@ class MainWindow(QMainWindow):
         self.step_table._copy_step(int(step_id))
 
     def _current_selected_step_id_for_shortcut(self):
-        # 优先 step_editor 当前编辑的 step_id
         sid = getattr(self.step_editor, "_step_id", None)
         if sid:
             return int(sid)
-        # 退化到 step_table 选中项
         try:
             snap = self.step_table.get_selection_snapshot() or {}
             sid = snap.get("step_id")
@@ -570,19 +560,11 @@ class MainWindow(QMainWindow):
         return None
 
     def _reload_workflow_surfaces(self, *, select_step_id: int | None = None, select_stage_uid: str | None = None):
-        if not self._current_workflow_id:
-            return
-        wid = self._current_workflow_id
-        self.step_table.load_steps(wid)
-        self.workbench_board.load_workflow(wid)
-        self._refresh_workbench_header(wid)
-        if select_step_id:
-            self.step_table.select_step(select_step_id)
-            self.workbench_board.select_step(select_step_id, emit_signal=False)
-            self._on_step_selected(select_step_id)
-        elif select_stage_uid:
-            self.workbench_board.select_stage(select_stage_uid, emit_signal=False)
-            self._on_stage_selected(select_stage_uid)
+        if self._current_workflow_id:
+            self._reload_steps_views(
+                self._current_workflow_id, restore_step_id=select_step_id,
+                restore_stage_uid=select_stage_uid, reload_editor=True,
+            )
     
     @Slot(int)
     def _on_step_selected(self, step_id: int):
@@ -622,7 +604,7 @@ class MainWindow(QMainWindow):
                         stage_uid = step.stage_uid
                 except Exception as e:
                     logger.warning("回退查询 step.stage_uid 失败: %s", e)
-        self.run_control.set_selected_step(step_id, stage_uid)
+        self.run_control.set_selected_step(step_id, stage_uid or None)
         self.log_panel.set_context(workflow_id=self._current_workflow_id, step_id=step_id)
 
     @Slot(int)
@@ -763,6 +745,10 @@ class MainWindow(QMainWindow):
             self.step_table.load_steps(wid)
             self.workbench_board.load_workflow(wid)
             self._refresh_workbench_header(wid)
+            if self.step_editor._step_id:
+                self.step_table.select_step(self.step_editor._step_id, emit_signal=False)
+            elif workflow and not self.step_editor.empty_stats.isHidden():
+                self.lbl_inspector_title.setText(workflow.name)
             # R3-#9 / #15: 把较重的 history 异步刷新，避免一次性触发 DB 查询阻塞主线程
             QTimer.singleShot(0, lambda w=wid: self._async_load_history(w))
 
@@ -771,10 +757,10 @@ class MainWindow(QMainWindow):
         """运行请求（实现在 ui.run_dispatch：含运行中三选弹窗与停止重试链）"""
         run_dispatch.on_run_requested(self, mode, param)
 
-    @Slot(int, str)
-    def _on_workflow_started(self, workflow_id: int, run_id: str):
+    @Slot(int, str, int)
+    def _on_workflow_started(self, workflow_id: int, run_id: str, total: int = 0):
         """工作流开始（实现在 ui.run_lifecycle_controller）"""
-        run_lifecycle_controller.on_workflow_started(self, workflow_id, run_id)
+        run_lifecycle_controller.on_workflow_started(self, workflow_id, run_id, total)
 
     @Slot(int, str, str)
     def _on_workflow_finished(self, workflow_id: int, run_id: str, status: str):

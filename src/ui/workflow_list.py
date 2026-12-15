@@ -3,16 +3,19 @@
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QListWidget, QListWidgetItem,
-    QPushButton, QInputDialog, QMessageBox, QMenu, QLabel, QLineEdit
+    QPushButton, QMessageBox, QMenu, QLabel, QLineEdit
 )
-from PySide6.QtCore import Qt, Signal, Slot, QTimer
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import Qt, Signal, Slot, QSize, QSignalBlocker
+from PySide6.QtGui import QKeySequence, QShortcut
+
+from ui.icons import icon
+from ui.text_utils import plain_text_tooltip
 
 from database import (
     list_workflows, create_workflow, delete_workflow,
     update_workflow, clone_workflow
 )
-from ui.theme import COLORS, get_colors, get_menu_stylesheet, msg_information, msg_warning, msg_question, input_get_text
+from ui.theme import get_colors, get_menu_stylesheet, msg_information, msg_warning, msg_question, input_get_text
 
 
 class WorkflowListPanel(QWidget):
@@ -21,6 +24,7 @@ class WorkflowListPanel(QWidget):
     # 信号
     workflow_selected = Signal(int)  # workflow_id
     workflow_deleted = Signal(int)   # workflow_id
+    workflow_renamed = Signal(int, str)
     
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -30,219 +34,153 @@ class WorkflowListPanel(QWidget):
         self._setup_ui()
     
     def _setup_ui(self):
-        """设置 UI"""
         layout = QVBoxLayout(self)
-        # 按 Pencil：Left Panel 宽 260，List 区域宽约 252（≈ 4px 内边距）
-        layout.setContentsMargins(4, 0, 4, 0)
+        layout.setContentsMargins(0, 14, 0, 8)
         layout.setSpacing(8)
-
-        header = QLabel("工作流列表")
-        f = QFont(header.font())
-        f.setPointSize(15)
-        f.setWeight(QFont.Weight.Bold)
-        header.setFont(f)
-        layout.addWidget(header)
-
         self.search_input = QLineEdit()
-        self.search_input.setPlaceholderText("搜索工作流...")
+        self.search_input.setAccessibleName("搜索工作流")
+        self.search_input.setPlaceholderText("搜索工作流")
+        self.search_input.setToolTip("Ctrl+K 搜索工作流，回车打开，Esc 清空")
         self.search_input.setClearButtonEnabled(True)
-        self.search_input.setStyleSheet(f"""
-            QLineEdit {{
-                background: {COLORS["surface_secondary"]};
-                color: {COLORS["text_primary"]};
-                border: 1px solid {COLORS["divider_strong"]};
-                border-radius: 8px;
-                padding: 6px 10px;
-                font-size: 13px;
-            }}
-            QLineEdit:focus {{
-                border-color: {COLORS["primary"]};
-            }}
-        """)
-        self._search_timer = QTimer(self)
-        self._search_timer.setSingleShot(True)
-        self._search_timer.setInterval(300)
-        self._search_timer.timeout.connect(self._filter_workflows)
-        self.search_input.textChanged.connect(lambda: self._search_timer.start())
+        self.search_icon = self.search_input.addAction(icon("action.search"), QLineEdit.LeadingPosition)
+        self.search_input.textChanged.connect(self._filter_workflows)
+        self.search_input.returnPressed.connect(self._open_result)
+        escape = QShortcut(QKeySequence(Qt.Key_Escape), self.search_input, self.search_input.clear)
+        escape.setContext(Qt.WidgetShortcut)
         layout.addWidget(self.search_input)
 
-        # 列表（行高 36，圆角 10，选中蓝底 + 蓝字）
+        heading = QHBoxLayout()
+        self.heading = QLabel("工作流")
+        heading.addWidget(self.heading, stretch=1)
+        self.btn_new = QPushButton(" 新建")
+        self.btn_new.setAccessibleName("新建工作流")
+        self.btn_new.setObjectName("wfPill")
+        self.btn_new.setFixedHeight(28)
+        self.btn_new.clicked.connect(self.create_workflow)
+        heading.addWidget(self.btn_new)
+        layout.addLayout(heading)
+
         self.list_widget = QListWidget()
         self.list_widget.setAccessibleName("工作流列表")
+        self.list_widget.setIconSize(QSize(16, 16))
+        self.list_widget.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.list_widget.setTextElideMode(Qt.ElideRight)
         self.list_widget.setContextMenuPolicy(Qt.CustomContextMenu)
         self.list_widget.customContextMenuRequested.connect(self._show_context_menu)
         self.list_widget.currentRowChanged.connect(self._on_selection_changed)
-        self.list_widget.setStyleSheet(
-            f"""
-            QListWidget {{
-                background: transparent;
-                border: none;
-            }}
-            QListWidget::item {{
-                height: 36px;
-                padding: 0px 10px;
-                border-radius: 10px;
-                color: {COLORS["text_primary"]};
-            }}
-            QListWidget::item:selected {{
-                background: {COLORS["selected_bg"]};
-                color: {COLORS["selected_text"]};
-                font-weight: 600;
-            }}
-            """
-        )
         layout.addWidget(self.list_widget, stretch=1)
-        
-        # 按钮栏
-        btn_layout = QHBoxLayout()
-        btn_layout.setContentsMargins(0, 0, 0, 0)
-        btn_layout.setSpacing(8)
-        
-        self.btn_new = QPushButton("新建")
-        self.btn_new.clicked.connect(self._on_new_clicked)
-        self.btn_new.setFixedHeight(32)
-        self.btn_new.setObjectName("wfPill")
-        self.btn_new.setToolTip("新建一个工作流")
-        self.btn_new.setAccessibleName("新建工作流")
-        btn_layout.addWidget(self.btn_new)
-        
-        self.btn_copy = QPushButton("克隆")
-        self.btn_copy.clicked.connect(self._on_copy_clicked)
-        self.btn_copy.setFixedHeight(32)
-        self.btn_copy.setObjectName("wfPill")
-        self.btn_copy.setToolTip("克隆当前选中的工作流")
+        self.no_results = QLabel()
+        self.no_results.setWordWrap(True)
+        self.no_results.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        self.no_results.hide()
+        layout.addWidget(self.no_results, stretch=1)
+
+        actions = QHBoxLayout()
+        self.btn_copy = QPushButton(" 克隆")
         self.btn_copy.setAccessibleName("克隆工作流")
-        btn_layout.addWidget(self.btn_copy)
-        
-        self.btn_delete = QPushButton("删除")
-        self.btn_delete.clicked.connect(self._on_delete_clicked)
-        self.btn_delete.setFixedHeight(32)
-        self.btn_delete.setObjectName("wfDangerPill")
-        self.btn_delete.setToolTip("删除当前选中的工作流")
+        self.btn_copy.setObjectName("wfPill")
+        self.btn_copy.clicked.connect(self._copy_workflow)
+        self.btn_delete = QPushButton(" 删除")
         self.btn_delete.setAccessibleName("删除工作流")
-        btn_layout.addWidget(self.btn_delete)
-        
-        layout.addLayout(btn_layout)
+        self.btn_delete.setObjectName("wfDangerPill")
+        self.btn_delete.clicked.connect(self._delete_workflow)
+        for button in (self.btn_copy, self.btn_delete):
+            button.setFixedHeight(30)
+            actions.addWidget(button)
+        layout.addLayout(actions)
+        self.refresh_theme(False)
+        self.set_edit_enabled(False)
 
     def refresh_theme(self, dark: bool):
         self._dark = dark
-        colors = get_colors(dark)
-        self.search_input.setStyleSheet(f"""
-            QLineEdit {{
-                background: {colors["surface_secondary"]};
-                color: {colors["text_primary"]};
-                border: 1px solid {colors["divider_strong"]};
-                border-radius: 8px;
-                padding: 6px 10px;
-                font-size: 13px;
-            }}
-            QLineEdit:focus {{
-                border-color: {colors["primary"]};
-            }}
-        """)
-        self.list_widget.setStyleSheet(
-            f"""
-            QListWidget {{
-                background: transparent;
-                border: none;
-            }}
+        c = get_colors(dark)
+        self.search_icon.setIcon(icon("action.search", c["text_tertiary"]))
+        self._workflow_icon = icon("workflow", c["text_tertiary"])
+        for item in self._all_items:
+            item.setIcon(self._workflow_icon)
+        for button, name in ((self.btn_new, "add"), (self.btn_copy, "copy"), (self.btn_delete, "delete")):
+            button.setIcon(icon("action." + name, c["danger_aa" if name == "delete" else "text_secondary"]))
+            button.setIconSize(QSize(12, 12))
+        self.heading.setStyleSheet(f"color: {c['text_secondary']}; font-weight: 600; padding-left: 5px;")
+        self.no_results.setStyleSheet(f"color: {c['text_tertiary']}; padding: 24px 6px;")
+        self.setStyleSheet(f"""
+            QLineEdit {{ background: {c['surface_primary']}; padding: 0 5px; min-height: 34px; }}
+            QLineEdit:focus {{ border: 1px solid {c['border_focus']}; }}
+            QListWidget {{ border: none; background: transparent; }}
             QListWidget::item {{
-                height: 36px;
-                padding: 0px 10px;
-                border-radius: 10px;
-                color: {colors["text_primary"]};
+                height: 38px; margin: 2px 0; padding: 0 8px;
+                border: 1px solid transparent; border-radius: 7px; color: {c['text_primary']};
             }}
-            QListWidget::item:selected {{
-                background: {colors["selected_bg"]};
-                color: {colors["selected_text"]};
-                font-weight: 600;
-            }}
-            """
-        )
+            QListWidget::item:hover {{ background: {c['hover']}; }}
+            QListWidget::item:selected {{ background: {c['selected_bg']}; color: {c['selected_text']}; }}
+            QListWidget::item:selected:focus {{ border-color: {c['border_focus']}; }}
+            QPushButton:disabled {{ background: {c['surface_primary']}; color: {c['text_tertiary']}; }}
+        """)
 
     def set_edit_enabled(self, enabled: bool):
         self._edit_enabled = enabled
         self.btn_new.setEnabled(enabled)
-        self.btn_copy.setEnabled(enabled)
-        self.btn_delete.setEnabled(enabled)
-        self.btn_new.setToolTip("新建一个工作流" if enabled else "新建工作流（需要先开启左侧「编辑」开关）")
-        self.btn_copy.setToolTip("克隆当前选中的工作流" if enabled else "克隆工作流（需要先开启左侧「编辑」开关）")
-        self.btn_delete.setToolTip("删除当前选中的工作流" if enabled else "删除工作流（需要先开启左侧「编辑」开关）")
+        self.btn_new.setToolTip("新建工作流" if enabled else "开启顶部编辑开关后新建工作流")
+        self._update_actions()
+
+    def _update_actions(self):
+        item = self.list_widget.currentItem()
+        selected = item is not None and not item.isHidden()
+        for button in (self.btn_copy, self.btn_delete):
+            button.setEnabled(self._edit_enabled and selected)
+            tip = button.accessibleName() if selected else "请先选择工作流"
+            button.setToolTip(tip if self._edit_enabled else "请先开启顶部编辑开关")
 
     def _require_edit_enabled(self, action_name: str) -> bool:
         if self._edit_enabled:
             return True
-        msg_information(self, self._dark, "需要开启编辑", f"{action_name} 前请先开启左侧「编辑」开关。")
+        msg_information(self, self._dark, "需要开启编辑", f"{action_name} 前请先开启顶部「编辑」开关。")
         return False
 
-    def _on_new_clicked(self):
-        if not self._require_edit_enabled("新建工作流"):
-            return
-        self.create_workflow()
-
-    def _on_copy_clicked(self):
-        if not self._require_edit_enabled("复制工作流"):
-            return
-        self._copy_workflow()
-
-    def _on_delete_clicked(self):
-        if not self._require_edit_enabled("删除工作流"):
-            return
-        self._delete_workflow()
-    
     def load_workflows(self, selected_workflow_id=None):
-        """加载工作流列表"""
-        self.list_widget.clear()
-        self._all_items.clear()
-
         workflows = list_workflows()
-        selected_row = -1
-        for workflow in workflows:
-            item = QListWidgetItem(workflow.name)
-            item.setData(Qt.UserRole, workflow.id)
-            item.setToolTip(f"ID: {workflow.uid}\n创建时间: {workflow.created_at}")
-            self._all_items.append(item)
-
-            if selected_workflow_id is not None and workflow.id == selected_workflow_id:
-                selected_row = len(self._all_items) - 1
-
-        self._filter_workflows()
-
-        if selected_row >= 0:
-            for i in range(self.list_widget.count()):
-                item = self.list_widget.item(i)
-                if item.data(Qt.UserRole) == selected_workflow_id:
-                    self.list_widget.setCurrentRow(i)
-                    break
-        elif self.list_widget.count() > 0:
-            # R2-#7: 找第一个真实 item（跳过 placeholder）
-            for i in range(self.list_widget.count()):
-                it = self.list_widget.item(i)
-                if it and it.data(Qt.UserRole) is not None:
-                    self.list_widget.setCurrentRow(i)
-                    break
+        with QSignalBlocker(self.list_widget):
+            self._all_items.clear()
+            self.list_widget.clear()
+            selected = None
+            for workflow in workflows:
+                item = QListWidgetItem(self._workflow_icon, workflow.name)
+                item.setData(Qt.UserRole, workflow.id)
+                item.setToolTip(plain_text_tooltip(
+                    f"{workflow.name}\nID: {workflow.uid}\n创建时间: {workflow.created_at}"
+                ))
+                self.list_widget.addItem(item)
+                self._all_items.append(item)
+                if workflow.id == selected_workflow_id:
+                    selected = item
+            self._filter_workflows()
+            if selected is not None and selected.isHidden():
+                self.search_input.clear()
+            if selected is None:
+                selected = next((item for item in self._all_items if not item.isHidden()), None)
+        if selected is not None:
+            self.list_widget.setCurrentItem(selected)
+        self._update_actions()
 
     def _filter_workflows(self):
-        """根据搜索框内容过滤工作流列表"""
-        filter_text = self.search_input.text().strip().lower()
-        self.list_widget.clear()
+        query = self.search_input.text().strip().casefold()
+        count = 0
         for item in self._all_items:
-            if not filter_text or filter_text in item.text().lower():
-                new_item = QListWidgetItem(item)
-                new_item.setToolTip(item.toolTip())
-                self.list_widget.addItem(new_item)
-        # R2-#7: 空状态占位提示
-        if self.list_widget.count() == 0:
-            if filter_text:
-                placeholder = QListWidgetItem(f"未匹配到「{filter_text}」")
-            elif not self._all_items:
-                placeholder = QListWidgetItem("暂无工作流，点击「新建」按钮开始")
-            else:
-                placeholder = QListWidgetItem("(空)")
-            placeholder.setFlags(Qt.NoItemFlags)
-            placeholder.setForeground(QColor(get_colors(self._dark)["text_tertiary"]))
-            placeholder.setData(Qt.UserRole, None)
-            self.list_widget.addItem(placeholder)
+            matches = query in item.text().casefold()
+            item.setHidden(not matches)
+            count += matches
+        self.heading.setText(f"工作流  {count}")
+        self.list_widget.setVisible(count > 0)
+        self.no_results.setVisible(count == 0)
+        self.no_results.setText("没有匹配的工作流" if query else "暂无工作流")
+        self._update_actions()
+
+    def _open_result(self):
+        match = next((item for item in self._all_items if not item.isHidden()), None)
+        if match is not None:
+            self.list_widget.setCurrentItem(match)
+            if self.list_widget.currentItem() is match:
+                self.list_widget.setFocus(Qt.ShortcutFocusReason)
 
     @Slot()
     def create_workflow(self):
@@ -256,21 +194,14 @@ class WorkflowListPanel(QWidget):
         
         if ok and name.strip():
             workflow = create_workflow(name.strip())
-            self.load_workflows()
-            
-            # 选中新建的工作流
-            for i in range(self.list_widget.count()):
-                item = self.list_widget.item(i)
-                if item.data(Qt.UserRole) == workflow.id:
-                    self.list_widget.setCurrentRow(i)
-                    break
-    
+            self.load_workflows(selected_workflow_id=workflow.id)
+
     def _copy_workflow(self):
         """克隆工作流（含阶段和步骤）"""
         if not self._require_edit_enabled("克隆工作流"):
             return
         current = self.list_widget.currentItem()
-        if not current:
+        if not current or current.isHidden():
             return
 
         workflow_id = current.data(Qt.UserRole)
@@ -293,7 +224,7 @@ class WorkflowListPanel(QWidget):
         if not self._require_edit_enabled("删除工作流"):
             return
         current = self.list_widget.currentItem()
-        if not current:
+        if not current or current.isHidden():
             return
         
         workflow_id = current.data(Qt.UserRole)
@@ -314,7 +245,7 @@ class WorkflowListPanel(QWidget):
         if not self._require_edit_enabled("重命名工作流"):
             return
         current = self.list_widget.currentItem()
-        if not current:
+        if not current or current.isHidden():
             return
         
         workflow_id = current.data(Qt.UserRole)
@@ -327,12 +258,16 @@ class WorkflowListPanel(QWidget):
         
         if ok and new_name.strip():
             update_workflow(workflow_id, name=new_name.strip())
-            self.load_workflows()
+            self.load_workflows(selected_workflow_id=workflow_id)
+            self.workflow_renamed.emit(workflow_id, new_name.strip())
     
     def _show_context_menu(self, pos):
         """显示右键菜单"""
         item = self.list_widget.itemAt(pos)
         if not item:
+            return
+        self.list_widget.setCurrentItem(item)
+        if self.list_widget.currentItem() is not item:
             return
 
         menu = QMenu(self)
@@ -360,12 +295,14 @@ class WorkflowListPanel(QWidget):
         action_copy.triggered.connect(self._copy_workflow)
         action_delete.triggered.connect(self._delete_workflow)
 
-        menu.exec_(self.list_widget.mapToGlobal(pos))
+        menu.exec(self.list_widget.viewport().mapToGlobal(pos))
+        menu.deleteLater()
     
     @Slot(int)
     def _on_selection_changed(self, row: int):
         """选择变化"""
         if row < 0:
+            self._update_actions()
             return
         
         item = self.list_widget.item(row)
@@ -375,3 +312,5 @@ class WorkflowListPanel(QWidget):
         if workflow_id is None:
             return
         self.workflow_selected.emit(workflow_id)
+        # A cancelled switch restores the old row with signals blocked.
+        self._update_actions()

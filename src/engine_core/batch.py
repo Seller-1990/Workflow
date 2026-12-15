@@ -1,5 +1,5 @@
 from collections import defaultdict
-from typing import List, Dict, Optional
+from heapq import heappop, heappush
 
 from models import Step
 from exceptions import DependencyError
@@ -7,95 +7,83 @@ from exceptions import DependencyError
 
 def compute_batches(
     workflow,
-    steps: List[Step],
-    stage_order_by_uid: Optional[Dict[str, int]] = None,
-) -> List[List[Step]]:
-    """计算步骤的分批执行计划（纯逻辑，不实际执行）
-
-    Returns:
-        按阶段分组的步骤批次列表
-
-    设计说明：
-    - retry_failed / from_step / from_stage 模式下 steps 是子集，子集外的依赖视为已完成（H3）。
-    - HA1 优化：按 stage 预分桶（dict[int, list]）；pending 用 set 维护；deps 转 frozenset 缓存。
-      复杂度由 O(n²) 降到 O(n+edges)。
-    """
-    if stage_order_by_uid is None:
-        stage_order_by_uid = {}
-
-    step_uids = {s.uid for s in steps}
-    parallel_enabled = bool(getattr(workflow, "parallel_enabled", False))
-
-    def _stage_of(s: Step) -> int:
-        return int(stage_order_by_uid.get(getattr(s, "stage_uid", None), 0) or 0)
-
-    # 预分桶 & 缓存
-    uid_to_stage: Dict[str, int] = {s.uid: _stage_of(s) for s in steps}
-    deps_by_uid: Dict[str, frozenset] = {
-        s.uid: frozenset(d for d in s.get_depends_on() if d in step_uids)
-        for s in steps
+    steps: list[Step],
+    stage_order_by_uid: dict[str, int] | None = None,
+) -> list[list[Step]]:
+    """按阶段生成执行计划，区间和重试子集以外的依赖视为已完成。"""
+    stage_order = stage_order_by_uid or {}
+    parallel = bool(getattr(workflow, "parallel_enabled", False))
+    stage_by_uid = {
+        step.uid: int(stage_order.get(getattr(step, "stage_uid", None), 0) or 0)
+        for step in steps
     }
-
-    # 跨阶段依赖校验（仅子集内）
-    for s in steps:
-        s_stage = uid_to_stage[s.uid]
-        for d in deps_by_uid[s.uid]:
-            d_stage = uid_to_stage.get(d, 0)
-            if d_stage > s_stage:
+    stages = defaultdict(list)
+    dependencies = {}
+    for step in steps:
+        stage = stage_by_uid[step.uid]
+        stages[stage].append(step)
+        deps = frozenset(uid for uid in step.get_depends_on() if uid in stage_by_uid)
+        for uid in deps:
+            if stage_by_uid[uid] > stage:
                 raise DependencyError(
-                    f"跨阶段依赖不允许：步骤「{s.name}」依赖未来阶段的步骤 uid={d}"
+                    f"跨阶段依赖不允许：步骤「{step.name}」依赖未来阶段的步骤 uid={uid}"
                 )
+        dependencies[step.uid] = deps
 
-    # 按阶段分桶，桶内按 order 排序
-    stage_buckets: Dict[int, list[Step]] = defaultdict(list)
-    for s in steps:
-        stage_buckets[uid_to_stage[s.uid]].append(s)
-    for stage in stage_buckets:
-        stage_buckets[stage].sort(key=lambda s: s.order)
-
-    stage_order_sorted = sorted(stage_buckets.keys())
-
-    completed_success: set[str] = set()
-    batches: List[List[Step]] = []
-
-    for stage in stage_order_sorted:
-        # 当前阶段 pending set
-        pending_uids: set[str] = {s.uid for s in stage_buckets[stage]}
-        pending_uid_to_step: Dict[str, Step] = {s.uid: s for s in stage_buckets[stage]}
-
-        while pending_uids:
-            # 当前批次：从 pending 中筛出 deps 全部满足的
-            runnable: list[Step] = []
-            for uid in list(pending_uids):
-                if deps_by_uid[uid] <= completed_success:
-                    runnable.append(pending_uid_to_step[uid])
-
-            if not runnable:
-                stuck_names = [pending_uid_to_step[u].name for u in pending_uids]
-                stuck_uids = list(pending_uids)
-                raise DependencyError(
-                    f"依赖形成循环或无法满足：{len(stuck_names)} 个步骤被阻塞 "
-                    f"({', '.join(stuck_names[:5])}{'...' if len(stuck_names) > 5 else ''})。"
-                    f"请检查以下步骤的依赖关系是否形成环：{', '.join(stuck_uids)}"
-                )
-
-            # 保持 order 顺序
-            runnable.sort(key=lambda s: s.order)
-
-            if not parallel_enabled:
-                batch = [runnable[0]]
-            else:
-                gate_steps = [s for s in runnable if s.is_gate]
-                if gate_steps:
-                    batch = [gate_steps[0]]
-                else:
-                    # 同依赖层并行
-                    first_deps = deps_by_uid[runnable[0].uid]
-                    batch = [s for s in runnable if deps_by_uid[s.uid] == first_deps]
-
-            batches.append(batch)
-            for s in batch:
-                completed_success.add(s.uid)
-                pending_uids.discard(s.uid)
-
+    batches = []
+    for stage in sorted(stages):
+        ordered = sorted(stages[stage], key=lambda step: step.order)
+        if not parallel and not any(dependencies[step.uid] for step in ordered):
+            batches.extend([step] for step in ordered)
+        else:
+            batches.extend(_schedule_stage(ordered, dependencies, parallel))
     return batches
+
+
+def _schedule_stage(ordered, dependencies, parallel):
+    """同依赖组同时就绪。只更新刚完成步骤的下游，按检查点优先级和原顺序出队。"""
+    stage_uids = {step.uid for step in ordered}
+    groups = []
+    by_dependencies = {}
+    waiting = defaultdict(list)
+    remaining = []
+    ready = []
+
+    for step in ordered:
+        deps = dependencies[step.uid]
+        if parallel and not step.is_gate:
+            if deps in by_dependencies:
+                by_dependencies[deps].append(step)
+                continue
+            by_dependencies[deps] = [step]
+            group = by_dependencies[deps]
+        else:
+            group = [step]
+
+        index = len(groups)
+        groups.append(group)
+        # 更早阶段的依赖参与分组，但已在阶段边界满足。
+        local_deps = deps & stage_uids
+        remaining.append(len(local_deps))
+        for uid in local_deps:
+            waiting[uid].append(index)
+        if not local_deps:
+            heappush(ready, (not (parallel and step.is_gate), index))
+
+    while ready:
+        _, index = heappop(ready)
+        yield groups[index]
+        for step in groups[index]:
+            for child in waiting.get(step.uid, ()):
+                remaining[child] -= 1
+                if remaining[child] == 0:
+                    heappush(ready, (not (parallel and groups[child][0].is_gate), child))
+
+    blocked = [step for group, count in zip(groups, remaining) if count for step in group]
+    if blocked:
+        names = ', '.join(step.name for step in blocked[:5])
+        raise DependencyError(
+            f"依赖形成循环或无法满足：{len(blocked)} 个步骤被阻塞 "
+            f"({names}{'...' if len(blocked) > 5 else ''})。"
+            f"请检查以下步骤的依赖关系是否形成环：{', '.join(step.uid for step in blocked)}"
+        )

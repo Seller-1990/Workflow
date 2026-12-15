@@ -28,6 +28,8 @@ from ui.step_table.row_cells import (
     create_type_item,
 )
 from ui.step_table.styles import build_table_stylesheet
+from ui.text_utils import plain_text_tooltip
+from ui.workspace_controls import WorkspaceTitle
 from ui.theme import COLORS, get_colors, get_menu_stylesheet
 from ui.collapsible_section import CollapsibleSection
 from ui.step_table.reorderable_table import ReorderableTable
@@ -50,16 +52,8 @@ def setup_ui(panel):
     panel.btn_add.setToolTip("添加步骤到当前阶段")
     panel.section.header_actions_layout.addWidget(panel.btn_add)
 
-    # 拖拽提示（新手可发现）
-    # V9.2：init 从主题模板取色（原硬编码 #6B7280）
     _c = COLORS
-    panel.drag_hint_label = QLabel("")
-    panel.drag_hint_label.setWordWrap(True)
-    panel.drag_hint_label.setStyleSheet(f"color:{_c['text_tertiary']}; font-size:11px;")
-    group_layout.addWidget(panel.drag_hint_label)
-
-    panel.stage_context_label = QLabel("")
-    panel.stage_context_label.setWordWrap(True)
+    panel.stage_context_label = WorkspaceTitle("", "StageContext")
     panel.stage_context_label.setStyleSheet(f"color:{_c['text_secondary']}; font-size:11px;")
     group_layout.addWidget(panel.stage_context_label)
 
@@ -72,6 +66,9 @@ def setup_ui(panel):
 
     # 表格 —— 使用自定义 ReorderableTable
     panel.table = ReorderableTable()
+    panel.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+    panel.table.setWordWrap(False)
+    panel.table.setTextElideMode(Qt.ElideRight)
     panel.table.setColumnCount(len(panel.COLUMNS))
     panel.table.setHorizontalHeaderLabels([col[0] for col in panel.COLUMNS])
     panel.table.setSelectionBehavior(QTableWidget.SelectRows)
@@ -107,7 +104,7 @@ def setup_ui(panel):
     # 自定义拖拽信号：落库并 reload（不走 Qt InternalMove）
     panel.table.rows_dragged.connect(panel._on_rows_dragged)
 
-    # 阶段标题栏点击折叠/展开
+    # 只有用户点击阶段行才同步详情和运行目标。
     panel.table.cellPressed.connect(panel._on_cell_pressed)
 
     group_layout.addWidget(panel.table)
@@ -122,9 +119,8 @@ def refresh_theme(panel, dark: bool):
     panel.section.refresh_theme(dark)
     panel.table.setStyleSheet(build_table_stylesheet(colors))
     panel.table.refresh_theme(dark)
-    panel.drag_hint_label.setStyleSheet(f"color:{colors['text_tertiary']}; font-size:11px;")
-    panel.stage_context_label.setStyleSheet(f"color:{colors['text_secondary']}; font-size:11px;")
-    panel.hint_label.setStyleSheet(f"color:{colors['text_tertiary']}; font-size:11px;")
+    panel.stage_context_label.setStyleSheet(f"color:{colors['text_secondary']}; font-size:12px;")
+    panel.hint_label.setStyleSheet(f"color:{colors['warning_aa']}; font-size:12px;")
     panel._update_stage_context_ui()
     # V9.3：行内 QColor（类型格前景/背景、删除按钮 palette、阶段头）在行创建时烘焙，
     # 仅刷 QSS 无法更新，需重建行；选中步骤在重建后静默恢复。
@@ -168,8 +164,9 @@ def load_column_widths(panel) -> list[int] | None:
 
 
 def apply_column_widths(panel):
-    widths = panel._load_column_widths() or panel._default_column_widths()
-    widths = panel._sanitize_column_widths(widths)
+    saved = panel._load_column_widths()
+    panel._manual_column_widths = bool(saved)
+    widths = panel._sanitize_column_widths(saved or panel._default_column_widths())
     panel._suspend_width_save = True
     try:
         for i, w in enumerate(widths):
@@ -183,7 +180,7 @@ def fit_columns_to_viewport(panel):
     if not hasattr(panel, "table") or panel.table.columnCount() < len(panel.COLUMNS):
         return
     viewport_width = int(panel.table.viewport().width())
-    if viewport_width <= 0:
+    if viewport_width <= 0 or panel._manual_column_widths:
         return
 
     fixed_total = sum(panel.FIXED_VISIBLE_COLUMNS.values())
@@ -219,6 +216,7 @@ def save_column_widths(panel):
 
 
 def reset_column_widths(panel):
+    panel._width_save_timer.stop()
     panel._settings.remove(panel._column_widths_key)
     panel._apply_column_widths()
     panel._fit_columns_to_viewport()
@@ -245,12 +243,6 @@ def apply_enabled_state(panel):
     panel.btn_add.setEnabled(can_edit and panel._workflow_id is not None)
     panel._update_stage_context_ui()
 
-    panel.drag_hint_label.setText(
-        '拖拽：请先开启左侧"编辑"，从"顺序(Sx-y)"列拖拽排序；拖到其他阶段即改变归属。'
-        if not can_edit
-        else '拖拽：从"顺序(Sx-y)"列拖拽排序；拖到其他阶段可改变归属。右键步骤：移动阶段/新建阶段。'
-    )
-
     # 拖拽排序与编辑模式联动（编辑关闭必须禁止拖拽）
     panel.table.setDragEnabled(can_edit)
     panel.table.setAcceptDrops(can_edit)
@@ -258,13 +250,16 @@ def apply_enabled_state(panel):
         QAbstractItemView.DragDrop if can_edit else QAbstractItemView.NoDragDrop
     )
     panel.table.setDropIndicatorShown(can_edit)
-    panel.table.setToolTip(
-        "" if can_edit else '编辑模式关闭：开启左侧"编辑"开关后可拖拽调整步骤顺序。'
-    )
+    tip = "拖动顺序列调整步骤位置，跨阶段拖动将改变所属阶段。" if can_edit else "开启顶部编辑开关后可调整步骤顺序。"
+    panel.table.horizontalHeaderItem(0).setToolTip(tip)
+    panel.table.setToolTip(tip)
 
     # 行内控件需要重绘/重建才能正确禁用
     if panel._workflow_id:
+        selected = panel._selected_step_id
         panel.load_steps(panel._workflow_id)
+        if selected is not None:
+            panel.select_step(selected, emit_signal=False)
 
 
 def update_group_ranges(panel):
@@ -302,10 +297,10 @@ def update_table_height(panel):
 def stage_label_for_uid(panel, stage_uid: str | None) -> str:
     if not stage_uid:
         return ""
-    stage = next((s for s in panel._stages if s["uid"] == stage_uid), None)
-    if not stage:
+    stage_idx = panel._stage_uid_to_index.get(stage_uid)
+    if stage_idx is None:
         return ""
-    stage_idx = panel._stage_uid_to_index.get(stage_uid, 0)
+    stage = panel._stages[stage_idx]
     return f"S{stage_idx + 1} {stage.get('name', '阶段')}"
 
 
@@ -317,10 +312,10 @@ def update_stage_context_ui(panel):
     can_edit = panel._edit_enabled
     stage_label = panel._stage_label_for_uid(panel._selected_stage_uid)
     if stage_label:
-        text = f"当前阶段：{stage_label} · 点击「添加步骤」会加入此阶段。"
+        text = f"当前阶段  {stage_label}"
         add_tip = f"添加步骤到当前阶段：{stage_label}"
     else:
-        text = "当前阶段：未选择 · 新增步骤默认进入第一个阶段。"
+        text = "未选择阶段"
         add_tip = "添加步骤到第一个阶段"
     panel.stage_context_label.setText(text)
     if can_edit:
@@ -361,12 +356,11 @@ def render_stage_header_row(
 ):
     """渲染用途阶段标题条（iOS grouped list 风格）"""
     colors = get_colors(panel._dark)
-    can_edit = panel._edit_enabled
+    can_edit = panel._edit_enabled and bool(stage_uid)
     is_first = stage_idx <= 0
-    is_last = stage_idx >= max(0, len(panel._stages) - 1)
+    is_last = stage_idx + 1 >= len(panel._stages) or not panel._stages[stage_idx + 1]["uid"]
     render_stage_header_row_widget(
         table=panel.table,
-        style=panel.style(),
         state=StageHeaderState(
             row=row,
             column_count=panel.table.columnCount(),
@@ -404,7 +398,9 @@ def set_row_data(
     can_edit = panel._edit_enabled
     panel.table.setItem(row, 0, create_order_item(step, panel._stages, stage_idx, within_idx, batch_idx))
     panel.table.setItem(row, 1, create_type_item(step.step_type, panel._dark))
-    panel.table.setItem(row, 2, QTableWidgetItem(step.name))
+    name = QTableWidgetItem(step.name)
+    name.setToolTip(plain_text_tooltip(step.name))
+    panel.table.setItem(row, 2, name)
     panel.table.setItem(row, 3, create_script_item(step, workflow_map))
     panel.table.setItem(row, 4, create_dependency_item(step, panel._uid_display_map, get_colors(panel._dark)))
     panel.table.setCellWidget(
@@ -422,7 +418,6 @@ def set_row_data(
         row,
         6,
         create_delete_action_widget(
-            style=panel.style(),
             dark=panel._dark,
             enabled=can_edit,
             on_delete=lambda _=False, r=row, sid=step.id: panel._delete_step_with_select(r, sid),

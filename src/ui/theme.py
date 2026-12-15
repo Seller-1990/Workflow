@@ -1,32 +1,27 @@
-# ── V8 Linear/Vercel Design System ──
-# 克制极简风：柔和 Indigo 主色 + Zinc 中性灰阶 + 微妙阴影
-# 替代原 iOS Blue + Slate 双轨制
+from ui.theme_control_styles import (
+    build_danger_button_stylesheet as _build_danger_button_stylesheet,
+    get_checkbox_stylesheet,
+)
+from ui.theme_dialog_styles import _INPUT_DIALOG_STYLE, _MENU_STYLE, _MSG_BOX_STYLE
 
 COLORS = {
-    # Brand Colors - Indigo 主色系（比 iOS Blue 柔和，长时间看不刺眼）
-    "primary": "#5E6AD2",          # Linear Indigo
-    "primary_hover": "#4F5BC1",
-    "primary_pressed": "#4049B0",
-
-    # Backgrounds - Zinc 灰阶系统（V9：层级差异加深到 8-12%，肉眼可辨）
-    "background": "#FFFFFF",           # 主窗口背景（最底层）
-    "surface_primary": "#F8F8FA",      # 左/右侧面板背景（次级，与 background 差 ~3%）
-    "surface_secondary": "#EEEEF1",    # 中区内容区背景（差 ~6%）
-    "surface_card": "#FFFFFF",         # 卡片内容区（最高层，带阴影）
-    "surface": "#EEEEF1",              # 兼容旧代码
-
-    # Text - Zinc 灰阶（无色相偏移，层级更清晰）
-    "text_primary": "#18181B",       # Zinc-950，最深黑
-    "text_secondary": "#3F3F46",     # Zinc-700
-    "text_tertiary": "#71717A",      # Zinc-500（AA 4.5:1）
-    "text_inverse": "#FAFAFA",       # Zinc-50
-
-    # Borders - Zinc 灰阶（统一不混入蓝调）
-    "border": "#E4E4E7",             # Zinc-200，强分隔
-    "border_subtle": "#F4F4F5",      # Zinc-100，弱分隔
-    "border_focus": "#5E6AD2",
-    "divider_strong": "#D4D4D8",     # Zinc-300，强分隔线
-    "divider": "#E4E4E7",            # Zinc-200，弱分隔线
+    "primary": "#2563EB",
+    "primary_hover": "#1D4ED8",
+    "primary_pressed": "#1E40AF",
+    "background": "#FFFFFF",
+    "surface_primary": "#F8F9FC",
+    "surface_secondary": "#F4F6FA",
+    "surface_card": "#FFFFFF",
+    "surface": "#F1F4F9",
+    "text_primary": "#192334",
+    "text_secondary": "#48586D",
+    "text_tertiary": "#637185",
+    "text_inverse": "#FFFFFF",
+    "border": "#DFE5ED",
+    "border_subtle": "#EDF0F5",
+    "border_focus": "#2563EB",
+    "divider_strong": "#C6CFDC",
+    "divider": "#DFE5ED",
 
     # Status - 降饱和的 Emerald/Amber/Red（与 Indigo 主色更协调）
     "success": "#10B981",          # Emerald-500
@@ -35,20 +30,20 @@ COLORS = {
     "info": "#0EA5E9",             # V9：Teal-500（原复用 primary，现独立区分"信息"语义）
 
     # Interaction - Zinc 灰阶（hover 略深）
-    "hover": "#F4F4F5",            # Zinc-100
-    "pressed": "#E4E4E7",          # Zinc-200
-    "selected_bg": "#EEF0FC",      # Indigo-50 淡选区
-    "selected_text": "#5E6AD2",
+    "hover": "#EDF1F7",
+    "pressed": "#E5EAF2",
+    "selected_bg": "#E9F1FF",
+    "selected_text": "#184CB8",
 
     # 表头/工具栏背景
-    "surface_header": "#FAFAFA",
+    "surface_header": "#F8FAFC",
 
     # 焦点状态 - 柔和 indigo 光晕（替代硬 outline）
-    "focus_ring": "#5E6AD2",
+    "focus_ring": "#2563EB",
     "focus_ring_offset": "#FFFFFF",
 
     # AA-safe 强调色变体（白底对比度 ≥ 4.5:1）
-    "primary_aa": "#4338CA",      # Indigo-700 白底 5.9:1
+    "primary_aa": "#1D54C6",
     "success_aa": "#047857",      # Emerald-700 白底 5.4:1
     "danger_aa":  "#B91C1C",      # Red-700 白底 5.5:1
     "warning_aa": "#B45309",      # Amber-700 白底 4.7:1
@@ -66,7 +61,7 @@ COLORS = {
     "warning_weak": "#FFFBEB",
 
     # V9：新增辅助色 token（消除 workbench_board 双调色板）
-    "indigo_weak": "#EEF0FC",        # Indigo-50，统一弱底（替换散落的 #e9eefc / #EEF0FC）
+    "indigo_weak": "#EAF2FF",
     "violet": "#6D28D9",             # Violet-700，子工作流类型色（AA-safe 白底 5.6:1）
     "violet_weak": "#F3F0FF",        # Violet-50，子工作流弱底
     "teal": "#0EA5E9",               # Teal-500，信息语义色（与 info 同色，独立命名便于扩展）
@@ -110,45 +105,41 @@ COLORS = {
 
 DARK_COLORS = {
     # Brand Colors
-    "primary": "#6E7AE0",          # 比 light 略亮，暗底可读
-    "primary_hover": "#7E89E8",
-    "primary_pressed": "#5E6AD2",
-
-    # Backgrounds - 纯灰阶（V9：层级差异加深，与 light 对应）
-    "background": "#0F0F10",       # 接近纯黑但留呼吸感
-    "surface_primary": "#1A1A1C", # Zinc-900 接近
-    "surface_secondary": "#262629",# 中区（V9：从 #232325 加深到 #262629）
-    "surface_card": "#1A1A1C",
-    "surface": "#1A1A1C",
-
-    "text_primary": "#FAFAFA",     # Zinc-50
-    "text_secondary": "#A1A1AA",   # Zinc-400
-    "text_tertiary": "#71717A",    # Zinc-500
-    "text_inverse": "#18181B",
-
-    "border": "#27272A",           # Zinc-800
-    "border_subtle": "#1F1F22",
-    "border_focus": "#6E7AE0",
-    "divider_strong": "#3F3F46",   # Zinc-700
-    "divider": "#27272A",
+    "primary": "#8BB6FF",
+    "primary_hover": "#A6C7FF",
+    "primary_pressed": "#76A9FF",
+    "background": "#161A21",
+    "surface_primary": "#191E27",
+    "surface_secondary": "#12161D",
+    "surface_card": "#1C222C",
+    "surface": "#252D39",
+    "text_primary": "#EFF3FA",
+    "text_secondary": "#C0CAD8",
+    "text_tertiary": "#9BA9BB",
+    "text_inverse": "#0B203F",
+    "border": "#343E4D",
+    "border_subtle": "#2B3542",
+    "border_focus": "#8BB6FF",
+    "divider_strong": "#516177",
+    "divider": "#343E4D",
 
     "success": "#34D399",          # Emerald-400 暗底高可读
     "warning": "#FBBF24",          # Amber-400
     "danger": "#F87171",           # Red-400
     "info": "#38BDF8",             # V9：Teal-400（暗底版）
 
-    "hover": "#232325",
-    "pressed": "#2A2A2D",
-    "selected_bg": "#1E1F3A",      # 淡 indigo 选区
-    "selected_text": "#A5ACED",
+    "hover": "#293240",
+    "pressed": "#323D4D",
+    "selected_bg": "#233B60",
+    "selected_text": "#BAD6FF",
 
-    "surface_header": "#1A1A1C",
+    "surface_header": "#202733",
 
-    "focus_ring": "#6E7AE0",
+    "focus_ring": "#8BB6FF",
     "focus_ring_offset": "#0F0F10",
 
     # AA-safe 强调色变体（暗底对比度 ≥ 4.5:1）
-    "primary_aa": "#A5ACED",       # 暗底 5.1:1
+    "primary_aa": "#9DC3FF",
     "success_aa": "#6EE7B7",       # 暗底 5.5:1
     "danger_aa":  "#FCA5A5",       # 暗底 5.2:1
     "warning_aa": "#FCD34D",       # 暗底 5.0:1
@@ -163,7 +154,7 @@ DARK_COLORS = {
     "warning_weak": "#2A1F08",
 
     # V9：新增辅助色 token（暗色版）
-    "indigo_weak": "#1E1F3A",        # 暗色 Indigo 弱底
+    "indigo_weak": "#223959",
     "violet": "#C4B5FD",             # Violet-300 暗底可读
     "violet_weak": "#221A3A",        # 暗色 Violet 弱底
     "teal": "#38BDF8",               # Teal-400 暗底版
@@ -198,9 +189,30 @@ DARK_COLORS = {
 CORNER_RADIUS = {
     "small": 6,       # 小按钮/标签
     "default": 8,     # 默认（输入框、按钮）
-    "large": 12,      # 卡片/面板
+    "large": 8,       # 卡片/面板
     "pill": 100,
 }
+
+# UI 精修 2026-10：动效时长 token（毫秒），所有动效统一从这里取值，曲线统一 OutCubic
+MOTION_TOKENS = {
+    "fast": 150,       # hover 背景/边框淡入、chevron 旋转
+    "switch": 180,     # IosSwitch 滑块
+    "base": 200,       # 状态标签变色、折叠展开、进度条变色/淡出
+    "progress": 250,   # 进度条数值平滑
+    "breath": 1500,    # 状态圆点呼吸一轮（运行卡片左条只做 base 换色过渡，不呼吸）
+    "hold": 800,       # 进度条完成后停留
+}
+
+# UI 精修 2026-10：字体单一来源（main.py 的 QFont 与全局 QSS 共用）
+FONT_FAMILIES = ("Segoe UI", "Microsoft YaHei")
+FONT_SIZE_PX = 13
+
+
+def application_font():
+    """Keep startup typography aligned with the current shared QSS tokens."""
+    from ui.theme_fonts import build_application_font
+
+    return build_application_font(FONT_FAMILIES, FONT_SIZE_PX)
 
 # V9 阴影 - 加深层级差异（depth 而非 line）
 SHADOW_TOKENS = {
@@ -272,36 +284,14 @@ def get_log_level_colors(dark: bool = False) -> dict:
 def get_duration_tokens(dark: bool = False) -> dict:
     colors = get_colors(dark)
     return {
-        "fast": colors["success"],
-        "medium": colors["warning"],
-        "slow": colors["danger"],
+        "fast": colors["success_aa"],
+        "medium": colors["warning_aa"],
+        "slow": colors["danger_aa"],
     }
 
 
 def get_danger_button_stylesheet(dark: bool = False, radius: int = 4, padding: str = "2px 10px") -> str:
-    colors = get_colors(dark)
-    fg = colors["text_primary"] if dark else colors["text_inverse"]
-    return f"""
-QPushButton {{
-    background: {colors["danger"]};
-    color: {fg};
-    border: none;
-    border-radius: {int(radius)}px;
-    padding: {padding};
-    font-weight: 700;
-    text-align: center;
-}}
-QPushButton:hover {{
-    background: {colors["danger_hover"]};
-}}
-QPushButton:pressed {{
-    background: {colors["danger_pressed"]};
-}}
-QPushButton:disabled {{
-    background: {colors["border"]};
-    color: {colors["text_tertiary"]};
-}}
-"""
+    return _build_danger_button_stylesheet(get_colors(dark), dark, radius, padding)
 
 
 def get_colors(dark=False):
@@ -310,23 +300,22 @@ def get_colors(dark=False):
 
 def get_stylesheet(dark=False):
     C = get_colors(dark)
-    # V8：焦点环改用 box-shadow 柔和光晕，替代硬 outline（通过 border + padding 模拟）
-    focus_shadow = SHADOW_TOKENS["focus_ring"]
     return f"""
     * {{
-        font-family: "Segoe UI", "Microsoft YaHei", sans-serif;
-        font-size: 13px;
+        font-family: {", ".join(f'"{f}"' for f in FONT_FAMILIES)}, sans-serif;
+        font-size: {FONT_SIZE_PX}px;
         color: {C["text_primary"]};
         outline: none;
-    }}
-
-    QMainWindow, QDialog {{
-        background: {C["background"]};
     }}
 
     QWidget {{
         background: transparent;
         border: none;
+    }}
+
+    /* 同级类型选择器按顺序覆盖：根窗口必须晚于透明 QWidget。 */
+    QMainWindow, QDialog {{
+        background: {C["background"]};
     }}
 
     /* --- Toolbar --- */
@@ -408,7 +397,20 @@ def get_stylesheet(dark=False):
         selection-background-color: {C["primary"]};
     }}
 
-    QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus {{
+    QLineEdit:disabled, QComboBox:disabled, QSpinBox:disabled {{
+        background: {C["surface_primary"]};
+        color: {C["text_secondary"]};
+        border-color: {C["border"]};
+    }}
+    QComboBox QAbstractItemView {{
+        background: {C["surface_card"]};
+        color: {C["text_primary"]};
+        border: 1px solid {C["border"]};
+        padding: 4px;
+        selection-color: {C["selected_text"]};
+        selection-background-color: {C["selected_bg"]};
+    }}
+    QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus, QSpinBox:focus {{
         background: {C["background"]};
         border: 1px solid {C["primary"]};
     }}
@@ -494,11 +496,11 @@ def get_stylesheet(dark=False):
         color: {C["text_tertiary"]};
     }}
 
-    /* StepTable header primary button (86x28, radius 14) */
+    /* Step table actions */
     QPushButton#primaryHeaderBtn {{
         background: {C["primary"]};
         color: {C["text_inverse"]};
-        border-radius: 14px;
+        border-radius: 6px;
         padding: 0px 14px;
         font-weight: 600;
         font-size: 12px;
@@ -534,16 +536,18 @@ def get_stylesheet(dark=False):
         font-size: 11px;
         text-align: center;
     }}
-    QPushButton#headerLink:hover, QToolButton#headerLink:hover {{
-        background: {C["surface"]};
-        border-radius: 10px;
+    QPushButton#headerLink:hover, QToolButton#headerLink:hover,
+    QPushButton#headerLink:checked, QToolButton#headerLink:checked {{
+        background: {C["selected_bg"]};
+        color: {C["selected_text"]};
+        border-radius: 5px;
     }}
 
-    /* Workflow list pills */
+    /* Workflow list actions */
     QPushButton#wfPill {{
         background: {C["surface"]};
-        border-radius: 16px;
-        padding: 0px 14px;
+        border-radius: 6px;
+        padding: 0px 6px;
         font-size: 12px;
         font-weight: 500;
         color: {C["text_primary"]};
@@ -552,8 +556,8 @@ def get_stylesheet(dark=False):
     QPushButton#wfPill:hover {{ background: {C["hover"]}; }}
     QPushButton#wfDangerPill {{
         background: {C["surface"]};
-        border-radius: 16px;
-        padding: 0px 14px;
+        border-radius: 6px;
+        padding: 0px 6px;
         font-size: 12px;
         font-weight: 500;
         color: {C["danger"]};
@@ -732,101 +736,7 @@ def get_stylesheet(dark=False):
     QSplitter::handle {{
         background: {C["divider_strong"]};
     }}
-    """ + get_menu_stylesheet(dark)
-
-
-_MSG_BOX_STYLE = """
-QMessageBox {{
-    background-color: {bg};
-    color: {fg};
-}}
-QMessageBox QLabel {{
-    color: {fg};
-    background-color: transparent;
-}}
-QMessageBox QPushButton {{
-    background-color: {btn_bg};
-    color: {fg};
-    border: 1px solid {border};
-    border-radius: 6px;
-    padding: 6px 20px;
-    min-width: 80px;
-    font-weight: 500;
-}}
-QMessageBox QPushButton:hover {{
-    background-color: {hover};
-}}
-"""
-
-_INPUT_DIALOG_STYLE = """
-QInputDialog {{
-    background-color: {bg};
-    color: {fg};
-}}
-QInputDialog QLabel {{
-    color: {fg};
-    background-color: transparent;
-}}
-QInputDialog QLineEdit {{
-    background-color: {input_bg};
-    color: {fg};
-    border: 1px solid {border};
-    border-radius: 6px;
-    padding: 6px 12px;
-}}
-QInputDialog QLineEdit:focus {{
-    border: 1px solid {focus};
-}}
-QInputDialog QPushButton {{
-    background-color: {btn_bg};
-    color: {fg};
-    border: 1px solid {border};
-    border-radius: 6px;
-    padding: 6px 20px;
-    min-width: 80px;
-    font-weight: 500;
-}}
-QInputDialog QPushButton:hover {{
-    background-color: {hover};
-}}
-QInputDialog QComboBox {{
-    background-color: {input_bg};
-    color: {fg};
-    border: 1px solid {border};
-    border-radius: 6px;
-    padding: 6px 12px;
-}}
-"""
-
-_MENU_STYLE = """
-QMenu {{
-    background-color: {bg};
-    color: {fg};
-    border: 1px solid {border};
-    border-radius: 10px;
-    padding: 6px;
-}}
-QMenu::item {{
-    background-color: transparent;
-    color: {fg};
-    border-radius: 6px;
-    padding: 7px 12px;
-    margin: 1px 0px;
-}}
-QMenu::item:selected {{
-    background-color: {hover};
-    color: {fg};
-}}
-QMenu::item:disabled {{
-    color: {muted};
-    background-color: transparent;
-}}
-QMenu::separator {{
-    height: 1px;
-    margin: 6px 8px;
-    background: {divider};
-}}
-"""
+    """ + get_checkbox_stylesheet(C) + get_menu_stylesheet(dark)
 
 
 def _style_colors(dark: bool) -> dict:

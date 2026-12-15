@@ -10,18 +10,13 @@ from sqlalchemy import (
     Column, Integer, String, Text, Boolean, DateTime,
     ForeignKey, Index
 )
-from sqlalchemy.orm import (
-    DeclarativeBase, relationship, Mapped, mapped_column
-)
+from sqlalchemy.orm import relationship, Mapped, mapped_column
 
-from exceptions import ConfigurationError
+from database_base import Base
+
+from database_step_validation import parse_step_args, parse_step_dependencies
 
 logger = logging.getLogger(__name__)
-
-
-class Base(DeclarativeBase):
-    """ORM 基类"""
-    pass
 
 
 class Workflow(Base):
@@ -187,32 +182,14 @@ class Step(Base):
         return f"<Step(uid={self.uid!r}, name={self.name!r}, order={self.order})>"
     
     def get_args(self) -> list:
-        """获取参数列表"""
-        if self.args:
-            try:
-                value = json.loads(self.args)
-                if isinstance(value, list):
-                    return value
-                logger.warning("步骤参数不是 JSON 数组: step=%s", self.uid)
-            except json.JSONDecodeError as e:
-                logger.warning("步骤参数 JSON 解析失败: %s", e)
-        return []
+        return parse_step_args(self.args, self.uid, logger)
     
     def set_args(self, args: list):
         """设置参数列表"""
         self.args = json.dumps(args, ensure_ascii=False)
 
     def get_saved_run_args(self) -> list[str]:
-        """获取已保存的运行参数列表。"""
-        if self.saved_run_args:
-            try:
-                value = json.loads(self.saved_run_args)
-                if isinstance(value, list) and all(isinstance(arg, str) for arg in value):
-                    return value
-                logger.warning("步骤已保存运行参数不是字符串数组: step=%s", self.uid)
-            except json.JSONDecodeError as e:
-                logger.warning("步骤已保存运行参数 JSON 解析失败: %s", e)
-        return []
+        return parse_step_args(self.saved_run_args, self.uid, logger, saved=True)
 
     def set_saved_run_args(self, args: list[str]):
         """设置已保存的运行参数列表。"""
@@ -221,16 +198,7 @@ class Step(Base):
         self.saved_run_args = json.dumps(args, ensure_ascii=False)
     
     def get_depends_on(self) -> list:
-        """获取依赖步骤列表；损坏数据必须阻止错误调度。"""
-        if not self.depends_on:
-            return []
-        try:
-            value = json.loads(self.depends_on)
-        except json.JSONDecodeError as exc:
-            raise ConfigurationError(f"步骤依赖 JSON 损坏: step={self.uid}") from exc
-        if not isinstance(value, list) or not all(isinstance(uid, str) for uid in value):
-            raise ConfigurationError(f"步骤依赖格式无效: step={self.uid}")
-        return value
+        return parse_step_dependencies(self.depends_on, self.uid)
     
     def set_depends_on(self, deps: list):
         """设置依赖步骤列表"""
@@ -316,6 +284,9 @@ class StepLog(Base):
     run_history_id: Mapped[int] = mapped_column(Integer, ForeignKey("run_histories.id"), nullable=False, index=True)
     step_id: Mapped[int] = mapped_column(Integer, ForeignKey("steps.id"), nullable=False, index=True)
     
+    operation_key: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    creation_payload: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
     # 执行信息
     order: Mapped[int] = mapped_column(Integer, default=0)
     status: Mapped[str] = mapped_column(String(32), default="pending")  # pending, running, success, failure, skipped
@@ -335,6 +306,7 @@ class StepLog(Base):
     step: Mapped["Step"] = relationship("Step", back_populates="step_logs")
 
     __table_args__ = (
+        Index('uq_step_logs_operation_key', 'operation_key', unique=True),
         Index('ix_step_logs_run_status', 'run_history_id', 'status'),
         Index('ix_step_logs_step_status', 'step_id', 'status'),  # HA3: 加速 skip_on_success 检查
         # R2-#5: 加速 get_recent_step_logs_for_step（WHERE step_id=? AND run_history_id IN (...) ORDER BY run_history_id DESC）

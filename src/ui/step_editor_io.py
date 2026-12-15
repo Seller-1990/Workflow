@@ -1,9 +1,5 @@
 # -*- coding: utf-8 -*-
-"""步骤详情编辑器加载与目标工作流选项 IO（自 step_editor 纯移动提取，行为不变）。
-
-每个函数的首个参数 ``panel`` 即 StepEditorPanel 实例；跨方法调用一律走
-``panel._xxx`` 委托方法，保持原有动态分发语义。
-"""
+"""步骤详情编辑器加载与目标工作流选项。"""
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QListWidgetItem
@@ -14,41 +10,36 @@ from database import (
     list_stages,
     list_workflows,
 )
+from exceptions import ConfigurationError
 from models import Step
 from ui import step_editor_build
+from ui.text_utils import plain_text_tooltip
 
 
 def load_step(panel, step_id: int):
     """加载步骤"""
-    # #5: 加载属于"非用户编辑"，全程抑制脏标记
+    panel._dep_refresh_timer.stop()
     panel._suppress_dirty = True
     try:
         panel._step_id = step_id
 
         step = get_step_by_id(step_id)
         if not step:
-            panel._suppress_dirty = False  # 让 clear 自己控制
             panel.clear()
             return
 
-        # 保存当前工作流 ID（用于排除自引用）
         panel._current_workflow_id = step.workflow_id
-
         panel.edit_name.setText(step.name)
 
-        # 设置步骤类型
         index = panel.combo_type.findData(step.step_type)
         if index < 0:
-            # 退役/未知历史类型：动态补禁用的占位项，
-            # 确保下拉「当前值」始终=加载步骤的真实类型（不会残留上一步骤的类型）
             index = step_editor_build.add_retired_type_placeholder(panel.combo_type, step.step_type)
         panel._loaded_step_type = step.step_type
-        if index >= 0:
-            panel._suppress_type_override = True
-            try:
-                panel.combo_type.setCurrentIndex(index)
-            finally:
-                panel._suppress_type_override = False
+        panel._suppress_type_override = True
+        try:
+            panel.combo_type.setCurrentIndex(index)
+        finally:
+            panel._suppress_type_override = False
         panel._type_manual_override = False
 
         panel.edit_script.setText(step.script_path or "")
@@ -69,53 +60,52 @@ def load_step(panel, step_id: int):
             panel.combo_stage.clear()
             stages = list_stages(step.workflow_id)
             for idx, st in enumerate(stages, start=1):
-                panel.combo_stage.addItem(f"S{idx} {st.name}", st.uid)
-            suid = getattr(step, "stage_uid", None)
-            if suid:
-                i = panel.combo_stage.findData(suid)
-                if i >= 0:
-                    panel.combo_stage.setCurrentIndex(i)
+                label = f"S{idx} {st.name}"
+                panel.combo_stage.addItem(label, st.uid)
+                panel.combo_stage.setItemData(idx - 1, plain_text_tooltip(label), Qt.ToolTipRole)
+            panel.combo_stage.setPlaceholderText("请选择执行阶段")
+            panel.combo_stage.setCurrentIndex(panel.combo_stage.findData(getattr(step, "stage_uid", None)))
         finally:
             panel.combo_stage.blockSignals(False)
+        panel.combo_stage.setToolTip(plain_text_tooltip(panel.combo_stage.currentText()))
 
         # 上游依赖列表
         panel._load_dependencies(step)
         panel.dep_summary.set_collapsed(True)
         panel._refresh_dependency_summary(step)
+        panel._reset_target_filters()
         panel._load_workflow_targets(step.script_path)
-        stage_label = panel._stage_label_for_step(step)
-        gate_text = " · 检查点" if step.is_gate else ""
-        panel._set_context_banner(f"当前编辑：{step.name} · {stage_label}{gate_text}")
-        panel._suppress_type_override = True
-        try:
-            panel._on_type_changed()
-        finally:
-            panel._suppress_type_override = False
         panel._refresh_prev_dep_quick_toggle(step)
         panel._refresh_dep_quick_text()
         panel._apply_enabled_state()
-        # 任务4：加载步骤后切换到步骤上下文（隐藏空白状态）
         panel.show_step_context()
     finally:
         panel._suppress_dirty = False
-    # load 完毕复位脏标记
     panel.reset_dirty_state()
 
 
+def dependencies_for_display(step: Step) -> list[str] | None:
+    try:
+        return step.get_depends_on()
+    except ConfigurationError:
+        return None
+
+
 def load_dependencies(panel, step: Step):
-    """加载上游依赖步骤列表"""
     panel.dep_list.clear()
-    steps = get_steps_by_workflow(step.workflow_id)
-    selected = set(step.get_depends_on())
-    for s in steps:
+    deps = dependencies_for_display(step)
+    panel._invalid_dependencies = deps is None
+    selected = set(deps or ())
+    for s in get_steps_by_workflow(step.workflow_id):
         if s.id == step.id:
             continue
         item = QListWidgetItem(f"{s.order + 1}. {s.name}")
+        item.setToolTip(plain_text_tooltip(f"{item.text()}\nuid={s.uid}"))
         item.setData(Qt.UserRole, s.uid)
         item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
         item.setCheckState(Qt.Checked if s.uid in selected else Qt.Unchecked)
         panel.dep_list.addItem(item)
-    panel._refresh_dep_quick_text()
+    panel.dep_list.setFixedHeight(max(1, min(4, panel.dep_list.count())) * 28 + 4)
 
 
 def load_workflow_targets(panel, current_uid: str = None):
@@ -139,21 +129,20 @@ def refresh_target_options(panel, text: str = ""):
         from database import list_recent_workflows
         recent_uids = set(list_recent_workflows())
 
-    panel.combo_target_workflow.blockSignals(True)  # 防止触发信号
+    combo = panel.combo_target_workflow
+    combo.blockSignals(True)
     try:
-        panel.combo_target_workflow.clear()
+        combo.clear()
 
         for name, uid in panel._workflow_targets:
             if scope == "recent" and uid not in recent_uids:
                 continue
             if keyword and keyword not in name.lower():
                 continue
-            panel.combo_target_workflow.addItem(name, uid)
+            combo.addItem(name, uid)
+            combo.setItemData(combo.count() - 1, plain_text_tooltip(name), Qt.ToolTipRole)
 
-        # 恢复选中状态
-        if panel._current_target_uid:
-            idx = panel.combo_target_workflow.findData(panel._current_target_uid)
-            if idx >= 0:
-                panel.combo_target_workflow.setCurrentIndex(idx)
+        combo.setCurrentIndex(combo.findData(panel._current_target_uid))
+        combo.setToolTip(plain_text_tooltip(combo.currentText()))
     finally:
-        panel.combo_target_workflow.blockSignals(False)
+        combo.blockSignals(False)

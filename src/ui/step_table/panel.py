@@ -26,10 +26,11 @@ from database import (
     get_session,
 )
 from exceptions import DependencyError
+from engine_core.stages import UNASSIGNED_STAGE_NAME
 from ui.step_table import panel_actions, panel_build
 from ui.step_table.view_model import (
+    build_grouped_row_meta,
     build_prev_by_id,
-    build_row_meta,
     build_stage_records,
     build_stage_render_context,
     ensure_default_stage_records,
@@ -49,26 +50,27 @@ class StepTablePanel(QWidget):
 
     # 信号
     step_selected = Signal(int)  # step_id
+    stage_selected = Signal(str)
     step_deleted = Signal(int)  # step_id
     steps_changed = Signal()
 
     # 列定义
     COLUMNS = [
-        ("顺序", 56),
-        ("类型", 76),
+        ("顺序", 86),
+        ("类型", 90),
         ("名称", 136),
         ("脚本", 220),
         ("上游依赖", 104),
         ("检查点", 78),
-        ("操作", 84),
+        ("操作", 60),
     ]
-    COLUMN_MIN_WIDTHS = [56, 72, 120, 160, 96, 78, 82]
+    COLUMN_MIN_WIDTHS = [56, 72, 120, 160, 96, 78, 54]
     FIXED_VISIBLE_COLUMNS = {
-        0: 56,
-        1: 76,
+        0: 86,
+        1: 90,
         4: 104,
         5: 78,
-        6: 84,
+        6: 60,
     }
     NAME_MIN_WIDTH = 132
     SCRIPT_MIN_WIDTH = 180
@@ -142,6 +144,7 @@ class StepTablePanel(QWidget):
         if self._suspend_width_save:
             return
         # debounce：避免拖拽时频繁写入 settings
+        self._manual_column_widths = True
         self._width_save_timer.start(200)
 
     def _reset_column_widths(self):
@@ -160,7 +163,6 @@ class StepTablePanel(QWidget):
 
     def set_parallel_available(self, enabled: bool):
         self._parallel_available = enabled
-        self._apply_enabled_state()
 
     def _apply_enabled_state(self):
         """编辑模式联动（实现在 ui.step_table.panel_build）"""
@@ -180,12 +182,11 @@ class StepTablePanel(QWidget):
         self.hint_label.setText("")
 
         steps = get_steps_by_workflow(workflow_id) if steps is None else steps
-        # CA1 修复：用轻量映射替代 list_workflows() 全 ORM 加载
-        workflow_map = get_workflow_uid_name_map()
+        workflow_map = {}
+        if any(getattr(step, "step_type", None) == "sub_workflow" for step in steps):
+            workflow_map = get_workflow_uid_name_map()
 
         # 执行阶段（固定顺序屏障）：始终展示阶段标题条（即使为空）
-        self._stages = []
-        self._stage_uid_to_index = {}
         try:
             self._stages, self._stage_uid_to_index = build_stage_records(
                 list_stages(workflow_id) if stages is None else stages
@@ -193,20 +194,19 @@ class StepTablePanel(QWidget):
         except Exception:
             self._stages, self._stage_uid_to_index = [], {}
 
-        stage_uids = {st["uid"] for st in self._stages}
-        if self._selected_stage_uid not in stage_uids:
+        if self._selected_stage_uid not in self._stage_uid_to_index:
             self._selected_stage_uid = None
-
         # 执行批次（自动）：用于展示 Bx（与 DAG/预演一致）
         self._step_batch_map = {}
         self._batch_deps_map = {}
-        stage_map = {}
+        stage_map = {stage["uid"]: stage["order"] for stage in self._stages}
         if steps:
             try:
                 from engine import WorkflowEngine
                 from exceptions import WorkflowError
                 wf = get_workflow_by_id(workflow_id) if workflow is None else workflow
-                stage_map = get_stage_order_map(workflow_id)
+                if not stage_map:
+                    stage_map = get_stage_order_map(workflow_id)
                 if wf:
                     batches = WorkflowEngine.compute_batches(wf, steps, stage_map)
                     for batch_idx, batch in enumerate(batches):
@@ -223,13 +223,20 @@ class StepTablePanel(QWidget):
                 self.hint_label.setToolTip(traceback.format_exc())
                 self.hint_label.setVisible(True)
 
+        if not self._stages:
+            self._stages, self._stage_uid_to_index = ensure_default_stage_records(self._stages)
+        elif "" not in self._stage_uid_to_index and any(
+            getattr(step, "stage_uid", None) not in self._stage_uid_to_index for step in steps
+        ):
+            self._stage_uid_to_index[""] = len(self._stages)
+            self._stages.append({"uid": "", "name": UNASSIGNED_STAGE_NAME})
         steps_sorted = sort_steps_by_stage(steps, stage_map)
         prev_by_id = build_prev_by_id(steps_sorted)
 
-        # 构建视觉行模型（阶段标题条 + 该阶段步骤）
-        # 确保至少一个阶段（防御：极端情况下 list_stages 失败）
-        self._stages, self._stage_uid_to_index = ensure_default_stage_records(self._stages)
-        self._row_meta = build_row_meta(steps_sorted, self._stages)
+        # 行顺序、阶段计数和依赖编码共用同一份分组。
+        render_context = build_stage_render_context(steps_sorted, self._stages)
+        stage_uid_to_steps = render_context["stage_uid_to_steps"]
+        self._row_meta = build_grouped_row_meta(stage_uid_to_steps, self._stages)
 
         self.table.setRowCount(len(self._row_meta))
         self._update_group_ranges()
@@ -238,71 +245,41 @@ class StepTablePanel(QWidget):
             self.hint_label.setText("暂无步骤，点击「添加步骤」开始构建工作流")
             self.hint_label.setVisible(True)
 
-        # 渲染
-        # R3-#8: 预建 id→step 映射 + (stage_uid, step_id)→within_idx 映射，
-        # 替换原先每行 next(s for s in steps_sorted if s.id == ...) 的 O(n²) 查找
         step_by_id = {s.id: s for s in steps_sorted}
-        render_context = build_stage_render_context(steps_sorted, self._stages)
-        stage_uid_to_steps = render_context["stage_uid_to_steps"]
-        stage_display_index = render_context["stage_display_index"]
         stage_name_by_uid = render_context["stage_name_by_uid"]
         within_idx_by_step = render_context["within_idx_by_step"]
         self._uid_display_map = render_context["uid_display_map"]
+        self._stage_header_rows = {}
+        self._row_by_step_id = {}
 
         for row, meta in enumerate(self._row_meta):
+            stage_uid = meta["stage_uid"]
+            stage_idx = self._stage_uid_to_index[stage_uid]
             if meta["kind"] == "stage_header":
-                stage_uid = meta["stage_uid"]
-                stage_idx = stage_display_index.get(stage_uid, 0)
+                self._stage_header_rows[stage_uid] = row
                 self._render_stage_header_row(
                     row=row,
                     stage_uid=stage_uid,
                     stage_idx=stage_idx,
-                    stage_name=stage_name_by_uid.get(stage_uid, "阶段"),
-                    step_count=len(stage_uid_to_steps.get(stage_uid, [])),
+                    stage_name=stage_name_by_uid[stage_uid],
+                    step_count=len(stage_uid_to_steps.get(stage_uid, ())),
                 )
-            else:
-                step_id = meta["step_id"]
-                step = step_by_id.get(step_id)
-                if not step:
-                    continue
-                prev_step = prev_by_id.get(step.id)
-                stage_uid = meta.get("stage_uid")
-                stage_idx = stage_display_index.get(stage_uid, 0)
-                within = within_idx_by_step.get((stage_uid, step.id), 0)
-                # 给依赖编码与 tooltip 用：缓存 uid/stage/within 到 row_meta
-                try:
-                    meta["uid"] = step.uid
-                    meta["stage_idx"] = int(stage_idx)
-                    meta["within_idx"] = int(within)
-                except Exception:
-                    pass
-                batch_idx = self._step_batch_map.get(step.id, 0)
-                self._set_row_data(row, step, prev_step, workflow_map, stage_idx, within_idx=within, batch_idx=batch_idx)
+                continue
+
+            step_id = meta["step_id"]
+            step = step_by_id[step_id]
+            within = within_idx_by_step[(stage_uid, step_id)]
+            meta.update(uid=step.uid, stage_idx=stage_idx, within_idx=within)
+            if step_id:
+                self._row_by_step_id[int(step_id)] = row
+            self._set_row_data(
+                row, step, prev_by_id[step_id], workflow_map, stage_idx,
+                within_idx=within, batch_idx=self._step_batch_map.get(step_id),
+            )
+            if self._stage_collapsed.get(stage_uid):
+                self.table.setRowHidden(row, True)
 
         self.btn_add.setEnabled(self._edit_enabled)
-
-        self._stage_header_rows = {}
-        # R4-#5: 反查 dict，update_step_status / reset_all_status 不再扫整张表
-        self._row_by_step_id = {}
-        for row, meta in enumerate(self._row_meta):
-            if meta.get("kind") == "stage_header":
-                self._stage_header_rows[meta["stage_uid"]] = row
-            elif meta.get("kind") == "step" and meta.get("step_id"):
-                self._row_by_step_id[int(meta["step_id"])] = row
-
-        for stage_uid, is_collapsed in list(self._stage_collapsed.items()):
-            if is_collapsed:
-                header_row = self._stage_header_rows.get(stage_uid)
-                if header_row is None:
-                    continue
-                for r, m in enumerate(self._row_meta):
-                    if m.get("kind") == "step" and m.get("stage_uid") == stage_uid:
-                        self.table.setRowHidden(r, True)
-                stage_idx = self._stage_uid_to_index.get(stage_uid, 0)
-                stage_info = next((st for st in self._stages if st["uid"] == stage_uid), None) or {"name": "阶段"}
-                steps_in_stage = [m for m in self._row_meta if m.get("kind") == "step" and m.get("stage_uid") == stage_uid]
-                self._render_stage_header_row(header_row, stage_uid, stage_idx, stage_info.get("name", "阶段"), len(steps_in_stage))
-
         self._update_table_height()
         self._update_stage_context_ui()
         QTimer.singleShot(0, self._fit_columns_to_viewport)
@@ -347,7 +324,7 @@ class StepTablePanel(QWidget):
             return
         meta = self._row_meta[row]
         if meta.get("kind") == "stage_header":
-            self._set_stage_context(meta.get("stage_uid"))
+            self.stage_selected.emit(meta["stage_uid"])
 
     def _toggle_stage_collapse(self, stage_uid: str):
         """折叠/展开阶段（实现在 ui.step_table.panel_actions）"""
@@ -371,6 +348,7 @@ class StepTablePanel(QWidget):
     def clear(self):
         """清空表格"""
         self._workflow_id = None
+        self.btn_add.setEnabled(False)
         self._selected_step_id = None
         self._selected_stage_uid = None
         self._last_emitted_selection = None
@@ -463,6 +441,7 @@ class StepTablePanel(QWidget):
             try:
                 self._selected_step_id = int(step_id)
                 self.table.setCurrentCell(row, 0)
+                self._last_emitted_selection = (self._selected_step_id, row)
             finally:
                 self.table.blockSignals(blocked)
 
@@ -510,32 +489,26 @@ class StepTablePanel(QWidget):
         panel_actions.delete_step(self, step_id)
 
     def _get_selected_step_rows(self):
-        """任务9：返回所有选中步骤的行号列表（仅步骤行，排除阶段标题条）"""
-        rows = []
-        for item in self.table.selectedItems():
-            row = item.row()
-            if 0 <= row < len(self._row_meta):
-                meta = self._row_meta[row]
-                if meta.get("kind") == "step" and meta.get("step_id"):
-                    if row not in rows:
-                        rows.append(row)
-        return rows
+        rows = {item.row() for item in self.table.selectedItems()}
+        return [row for row in sorted(rows) if self._step_id_at(row)]
 
-    def _batch_delete_steps(self, rows):
-        """任务9：批量删除步骤"""
+    def _step_id_at(self, row):
+        if 0 <= row < len(self._row_meta):
+            return self._row_meta[row].get("step_id")
+        return None
+
+    def _batch_step_ids(self, rows):
         if not rows:
-            return
+            return []
         if not self._edit_enabled:
             from ui.theme import msg_information
             msg_information(self, self._dark, "提示", '请先开启"编辑"。')
-            return
-        step_ids = []
-        for row in rows:
-            if 0 <= row < len(self._row_meta):
-                meta = self._row_meta[row]
-                sid = meta.get("step_id")
-                if sid and sid not in step_ids:
-                    step_ids.append(sid)
+            return []
+        step_ids = (self._step_id_at(row) for row in rows)
+        return list(dict.fromkeys(sid for sid in step_ids if sid))
+
+    def _batch_delete_steps(self, rows):
+        step_ids = self._batch_step_ids(rows)
         if not step_ids:
             return
         from ui.theme import msg_question
@@ -567,27 +540,24 @@ class StepTablePanel(QWidget):
             msg_critical(self, self._dark, "批量删除失败", str(e))
 
     def _batch_change_stage(self, rows, target_stage_uid):
-        """任务9：批量改阶段"""
-        if not rows or not target_stage_uid:
+        if not target_stage_uid:
             return
-        if not self._edit_enabled:
-            from ui.theme import msg_information
-            msg_information(self, self._dark, "提示", '请先开启"编辑"。')
-            return
-        step_ids = []
-        for row in rows:
-            if 0 <= row < len(self._row_meta):
-                meta = self._row_meta[row]
-                sid = meta.get("step_id")
-                if sid and sid not in step_ids:
-                    step_ids.append(sid)
+        step_ids = self._batch_step_ids(rows)
         if not step_ids:
             return
+        window = self.window()
+        confirm = getattr(window, "_confirm_discard_unsaved", None)
+        if confirm and not confirm(reason="switch_stage", new_target=target_stage_uid):
+            return
         try:
-            from stage_mutation_service import move_step_to_stage as move_step_to_stage_service
-            for sid in step_ids:
-                move_step_to_stage_service(self._workflow_id, sid, target_stage_uid)
-            self.load_steps(self._workflow_id)
+            from stage_mutation_service import move_steps_to_stage
+            if not move_steps_to_stage(self._workflow_id, step_ids, target_stage_uid):
+                self.load_steps(self._workflow_id)
+                self._notify_status("步骤已变更，请重新选择。")
+                return
+            if not confirm:
+                self.load_steps(self._workflow_id)
+            self.steps_changed.emit()
         except Exception as e:
             from ui.theme import msg_critical
             msg_critical(self, self._dark, "批量改阶段失败", str(e))
@@ -640,10 +610,16 @@ class StepTablePanel(QWidget):
 
     def _delete_step_with_select(self, row: int, step_id: int):
         self._ensure_row_selected(row)
-        self._delete_step(step_id)
+        if self._selected_step_id == step_id:
+            self._delete_step(step_id)
 
     def _on_gate_changed_with_select(self, row: int, step_id: int, state: int):
-        self._ensure_row_selected(row)
+        if not panel_actions.confirm_change(self, "switch_step", step_id):
+            selected = self._selected_step_id
+            self.load_steps(self._workflow_id)
+            self.select_step(selected, emit_signal=False)
+            return
+        self.select_step(step_id)
         self._on_gate_changed(step_id, state)
 
     def _on_depends_prev_changed_with_select(self, row: int, step_id: int, prev_step, state: int):
@@ -757,9 +733,9 @@ class StepTablePanel(QWidget):
             sid = int(step_id)
         except (TypeError, ValueError):
             return None
-        for m in self._row_meta:
-            if m.get("kind") == "step" and m.get("step_id") == sid:
-                return m.get("stage_uid")
+        row = self._row_by_step_id.get(sid)
+        if row is not None and row < len(self._row_meta):
+            return self._row_meta[row].get("stage_uid")
         return None
 
     def _apply_orders_and_stage_update(

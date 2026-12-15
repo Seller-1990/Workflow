@@ -5,44 +5,26 @@ import logging
 
 from PySide6.QtWidgets import (
     QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QLineEdit,
-    QComboBox,
-    QCheckBox,
-    QPushButton,
-    QToolButton,
     QFileDialog,
     QMessageBox,
-    QListWidgetItem,
-    QLabel,
     QMenu,
-    QStyle,
     QScrollArea,
-    QSizePolicy,
 )
 import json
-from PySide6.QtCore import Signal, Slot, Qt, QTimer
+from PySide6.QtCore import QSignalBlocker, Signal, Slot, Qt, QTimer
 
 from config import StepType
 from database import (
     get_session, update_step, get_steps_by_workflow,
-    list_workflows, update_recent_workflow,
+    list_workflows as list_workflows, update_recent_workflow,
     has_cross_workflow_cycle, list_stages, get_stage_order_map,
-    get_step_by_id
+    get_step_by_id as get_step_by_id,
 )
 from models import Step
-from ui import step_editor_build, step_editor_io
-from ui.collapsible_section import CollapsibleSection
-from ui.step_editor_sections import (
-    create_advanced_settings_section,
-    create_dependency_summary_section,
-)
+from ui import step_editor_build, step_editor_io, step_editor_state
+from ui.text_utils import plain_text_tooltip
 from ui.theme import (
-    COLORS,
-    get_colors,
     get_menu_stylesheet,
-    get_danger_button_stylesheet,
     msg_warning,
     msg_critical,
     msg_question,
@@ -64,6 +46,7 @@ class StepEditorPanel(QWidget):
         super().__init__(parent)
         self._dark = False
         self._step_id = None
+        self._invalid_dependencies = False
         self._loaded_step_type = None  # H3: 最近一次加载步骤的真实类型（退役类型迁移判定用）
         self._workflow_targets = []
         self._current_target_uid = None  # 当前选中的子工作流 UID
@@ -73,7 +56,8 @@ class StepEditorPanel(QWidget):
         self._type_manual_override = False
         self._suppress_type_override = False
         self._prev_step_uid = None
-        self._extra_sections_visible = False
+        # 临时参数选择属于运行会话状态，不属于步骤配置，也不随选步加载重置。
+        self._modify_run_args_for_session = False
         # #5: 脏标记 + 加载/保存抑制旗——加载时禁止 _mark_dirty 误置 True
         self._is_dirty = False
         self._suppress_dirty = False
@@ -83,148 +67,111 @@ class StepEditorPanel(QWidget):
         self._dep_refresh_timer.setInterval(300)
         self._dep_refresh_timer.timeout.connect(self._do_refresh_dependency_preview)
         self._setup_ui()
+        self._apply_enabled_state()
+        self.show_empty_state(None)
+        self.refresh_theme(False)
         # #5: setup 完成后再接脏检测，避免初始化期间 setValue/setText 触发
         self._connect_dirty_tracking()
+        self.check_modify_run_args.toggled.connect(self._on_modify_run_args_toggled)
     
     def _setup_ui(self):
         """设置 UI（实现在 ui.step_editor_build）"""
         step_editor_build.setup_ui(self)
 
+    def closeEvent(self, event):
+        self._dep_refresh_timer.stop()
+        super().closeEvent(event)
+
     def refresh_theme(self, dark: bool):
         self._dark = dark
-        colors = get_colors(dark)
-        self.section.refresh_theme(dark)
         self.dep_summary.refresh_theme(dark)
         self.advanced.refresh_theme(dark)
-        # 任务10：刷新 mini DAG 主题
-        if hasattr(self, "mini_dag"):
-            self.mini_dag.refresh_theme(dark)
-        self._more_menu.setStyleSheet(get_menu_stylesheet(dark))
-        self._refresh_context_banner_style(colors)
-        # V9.2：刷新空状态分隔线（原硬编码 #E4E4E7，主题切换不刷新）
-        if hasattr(self, "empty_sep"):
-            self.empty_sep.setStyleSheet(f"background: {colors['border']}; margin: 8px 0;")
-        self.btn_delete.setStyleSheet(get_danger_button_stylesheet(dark, radius=10, padding="0px 14px"))
-        self.dep_inline_hint.setStyleSheet(f"color:{colors['warning']}; font-size:11px;")
-        self.dep_warning.setStyleSheet(f"color:{colors['warning']}; font-size:11px;")
-        self._dep_lists.setStyleSheet(f"""
-            QLabel {{ color:{colors['text_secondary']}; font-size:11px; font-weight:600; }}
-            QListWidget {{
-                background: {colors['surface']};
-                border: 1px solid {colors['border']};
-                border-radius: 8px;
-            }}
-            QListWidget::indicator {{
-                width: 14px;
-                height: 14px;
-                border: 1px solid {colors['border']};
-                border-radius: 4px;
-                background: {colors['background']};
-            }}
-            QListWidget::indicator:checked {{
-                background: {colors['primary']};
-                border: 1px solid {colors['primary']};
-            }}
-            QListWidget::item {{ padding: 6px 8px; }}
-            QListWidget::item:selected {{ background: {colors['selected_bg']}; }}
-        """)
-        self._dep_summary_hint.setStyleSheet(f"color:{colors['text_tertiary']}; font-size:11px;")
-        indicator_bg = colors['background']
-        indicator_border = colors['border']
-        self.dep_list.setStyleSheet(f"""
-            QListWidget::indicator {{
-                width: 14px;
-                height: 14px;
-                border: 1px solid {indicator_border};
-                border-radius: 4px;
-                background: {indicator_bg};
-            }}
-            QListWidget::indicator:checked {{
-                background: {colors['primary']};
-                border: 1px solid {colors['primary']};
-            }}
-        """)
+        self.mini_dag.refresh_theme(dark)
+        step_editor_build.apply_theme(self, dark)
         self._update_action_tooltips()
 
-    def _refresh_context_banner_style(self, colors: dict):
-        self.context_banner.setStyleSheet(
-            f"""
-            QLabel {{
-                background: {colors['surface']};
-                border: 1px solid {colors['border']};
-                border-radius: 8px;
-                padding: 5px 8px;
-                color: {colors['text_secondary']};
-                font-size: 11px;
-            }}
-            """
-        )
-
-    def _set_context_banner(self, text: str):
-        self.context_banner.setText(text)
-
-    def show_empty_state(self, workflow_id):
-        """任务4：未选中步骤时展示工作流摘要 + 快捷键 + 最近运行 + 新建按钮"""
+    def show_empty_state(self, workflow_id, *, steps=None, stages=None):
+        """未选中步骤时显示当前工作流的摘要。"""
+        self._current_workflow_id = workflow_id
         self.show_empty_context()
         if workflow_id is None:
-            self.empty_summary.setText("未选择工作流")
-            self.empty_stats.setText("从左侧列表选择一个工作流开始")
-            self.empty_last_run.setText("")
-            self.btn_empty_new_step.setEnabled(False)
             return
         try:
             from database import get_latest_run_history
-            steps = get_steps_by_workflow(workflow_id)
-            stages = list_stages(workflow_id)
+            steps = get_steps_by_workflow(workflow_id) if steps is None else steps
+            stages = list_stages(workflow_id) if stages is None else stages
             last_run = get_latest_run_history(workflow_id)
         except Exception:
-            steps, stages, last_run = [], [], None
-        self.empty_summary.setText("工作流摘要")
-        self.empty_stats.setText(f"{len(stages)} 阶段 · {len(steps)} 步")
+            logger.warning("读取步骤面板摘要失败", exc_info=True)
+            self.empty_stats.setText("摘要暂不可用")
+            self.empty_stats.show()
+            return
+        if not steps:
+            self.empty_title.setText("工作流中暂无步骤")
+        self.empty_stats.setText(f"{len(stages)} 个阶段 · {len(steps)} 个步骤")
+        self.empty_stats.show()
+        self.refresh_last_run(workflow_id, last_run)
+
+    def refresh_last_run(self, workflow_id, last_run):
+        if workflow_id != self._current_workflow_id or self._step_id is not None or self.empty_stats.isHidden():
+            return
         if last_run is not None:
-            status_map = {"success": "成功", "failure": "失败", "cancelled": "已取消", "running": "运行中"}
+            status_map = {"success": "成功", "failure": "失败", "cancelled": "已取消", "running": "运行中", "pending": "等待"}
             raw = getattr(last_run, "status", "") or ""
             status = status_map.get(raw, raw)
             started = getattr(last_run, "start_time", "") or ""
-            self.empty_last_run.setText(f"最近运行：{status} · {started}")
+            if hasattr(started, "strftime"):
+                started = started.strftime("%Y-%m-%d %H:%M")
+            self.empty_last_run.setText(f"最近运行  {status}  {started}".rstrip())
         else:
-            self.empty_last_run.setText("最近运行：无")
-        self.btn_empty_new_step.setEnabled(self._edit_enabled)
+            self.empty_last_run.setText("暂无运行记录")
+        self.empty_last_run.show()
 
     def show_step_context(self):
-        """任务4：选中步骤时隐藏空白状态，显示步骤编辑器"""
         self.empty_state_widget.hide()
-        self.context_banner.show()
+        self.section.show()
 
     def show_empty_context(self):
-        """任务4：未选中步骤时显示空白状态"""
+        self.section.hide()
+        self.empty_title.setText("请先选择工作流" if self._current_workflow_id is None else "选择步骤查看详情")
+        self.empty_stats.clear()
+        self.empty_stats.hide()
+        self.empty_last_run.clear()
+        self.empty_last_run.hide()
+        self._update_empty_action()
         self.empty_state_widget.show()
-        self.context_banner.hide()
+
+    def _update_empty_action(self):
+        can_create = self._current_workflow_id is not None and self._edit_enabled
+        self.btn_empty_new_step.setVisible(can_create)
+        self.btn_empty_new_step.setEnabled(can_create)
+
+    def _new_step(self):
+        window = self.window()
+        create = getattr(window, "_on_shortcut_new_step", None)
+        if create and self._edit_enabled and self._current_workflow_id == getattr(window, "_current_workflow_id", None):
+            create()
 
     def _update_action_tooltips(self):
-        can_edit = self._edit_enabled
-        has_step = self._step_id is not None
-        self.btn_more.setToolTip("更多操作：高级设置、依赖摘要" if has_step else "请先选中一个步骤")
-        self.btn_save.setToolTip("保存当前步骤配置" if can_edit and has_step else "保存当前步骤配置（需要先选中步骤并开启编辑）")
-        self.btn_delete.setToolTip("删除当前步骤" if can_edit and has_step else "删除当前步骤（需要先选中步骤并开启编辑）")
-        self.btn_browse.setToolTip("浏览并选择脚本或文件" if can_edit and has_step else "浏览脚本或文件（需要先选中步骤并开启编辑）")
-        self.btn_browse_cwd.setToolTip("浏览并选择工作目录" if can_edit and has_step else "浏览工作目录（需要先选中步骤并开启编辑）")
-        self.btn_dep_quick.setToolTip("点击快速设置上游依赖：无 / 依赖上一步 / 自定义" if can_edit and has_step else "上游依赖快速设置（需要先选中步骤并开启编辑）")
-        self.btn_run_only_step.setToolTip("只运行当前选中的步骤" if has_step else "只运行此步骤（需要先选中步骤）")
-        self.btn_run_from_step.setToolTip("从当前步骤开始运行后续步骤" if has_step else "从此步骤开始（需要先选中步骤）")
-
-    def _stage_label_for_step(self, step: Step) -> str:
-        try:
-            stages = list_stages(step.workflow_id)
-        except Exception:
-            stages = []
-        stage_uid_to_label = {st.uid: f"S{i + 1} {st.name}" for i, st in enumerate(stages)}
-        return stage_uid_to_label.get(getattr(step, "stage_uid", None), "未分配阶段")
+        self.btn_save.setToolTip("保存当前步骤配置")
+        self.btn_delete.setToolTip("删除当前步骤")
+        self.btn_browse.setToolTip("选择脚本或文件")
+        self.btn_browse_cwd.setToolTip("选择工作目录")
+        self.btn_dep_quick.setToolTip("设置上游依赖" if self._edit_enabled else "开启编辑后可设置上游依赖")
+        self.btn_run_only_step.setToolTip("只运行当前步骤")
+        self.btn_run_from_step.setToolTip("从当前步骤开始运行后续步骤")
 
     def _request_delete_step(self):
         if self._step_id is None:
             return
         self.step_delete_requested.emit(int(self._step_id))
+
+    def _on_modify_run_args_toggled(self, checked: bool):
+        self._modify_run_args_for_session = bool(checked)
+
+    def should_modify_run_args(self) -> bool:
+        """运行入口读取同一临时参数选择；不写步骤配置或数据库。"""
+        return self._modify_run_args_for_session
 
     def _request_step_run(self, mode: str):
         if self._step_id is None:
@@ -233,10 +180,11 @@ class StepEditorPanel(QWidget):
 
     def set_edit_enabled(self, enabled: bool):
         self._edit_enabled = enabled
+        if not enabled and (self.edit_target_search.text() or self.combo_target_scope.currentIndex()):
+            self._reset_target_filters()
+            self._refresh_target_options()
         self._apply_enabled_state()
-        # 任务4：空白状态的新建步骤按钮跟随编辑模式联动
-        if hasattr(self, "btn_empty_new_step"):
-            self.btn_empty_new_step.setEnabled(enabled and self._step_id is None)
+        self._update_empty_action()
 
     def set_parallel_available(self, enabled: bool):
         self._parallel_available = enabled
@@ -249,70 +197,11 @@ class StepEditorPanel(QWidget):
             logger.warning("更新步骤编辑器控件状态失败: %s", label, exc_info=True)
 
     def _apply_enabled_state(self):
-        can_edit = self._edit_enabled
-        has_step = self._step_id is not None
-        can_edit_step = can_edit and has_step
-        # 编辑模式只做「写操作门禁」，不应让用户无法查看/复制字段内容
-        self.section.setEnabled(True)
-        self.section.set_collapsed(False)
-        self.btn_save.setEnabled(can_edit_step)
-
-        # 基础字段：只读/可编辑
-        self._safe_update_control_state(
-            "基础字段",
-            lambda: (
-                self.edit_name.setReadOnly(not can_edit_step),
-                self.edit_script.setReadOnly(not can_edit_step),
-            ),
-        )
-        self._safe_update_control_state("浏览脚本按钮", lambda: self.btn_browse.setEnabled(can_edit_step))
-        self._safe_update_control_state("浏览工作目录按钮", lambda: self.btn_browse_cwd.setEnabled(can_edit_step))
-        self._safe_update_control_state("依赖快捷按钮", lambda: self.btn_dep_quick.setEnabled(can_edit_step))
-        self._safe_update_control_state("阶段下拉框", lambda: self.combo_stage.setEnabled(can_edit_step))
-
-        # 高级设置：可见但写操作禁用（避免误操作）
-        self.advanced.setEnabled(can_edit_step)
-        self._safe_update_control_state(
-            "高级设置",
-            lambda: (
-                self.combo_type.setEnabled(can_edit_step),
-                self.edit_args.setReadOnly(not can_edit_step),
-                self.edit_saved_run_args.setReadOnly(not can_edit_step),
-                self.edit_output_paths.setReadOnly(not can_edit_step),
-                self.edit_cwd.setReadOnly(not can_edit_step),
-                self.edit_theme.setReadOnly(not can_edit_step),
-                self.edit_timeout.setReadOnly(not can_edit_step),
-                self.edit_retry.setReadOnly(not can_edit_step),
-                self.check_gate.setEnabled(can_edit_step),
-                self.check_skip_on_success.setEnabled(can_edit_step),
-                self.dep_list.setEnabled(can_edit_step),
-                self.combo_target_workflow.setEnabled(can_edit_step),
-            ),
-        )
-        self._safe_update_control_state("更多按钮", lambda: self.btn_more.setEnabled(has_step))
-        self._safe_update_control_state(
-            "运行按钮",
-            lambda: (
-                self.btn_run_only_step.setEnabled(has_step),
-                self.btn_run_from_step.setEnabled(has_step),
-            ),
-        )
-        self._safe_update_control_state(
-            "删除按钮",
-            lambda: (
-                self.btn_delete.setVisible(has_step),
-                self.btn_delete.setEnabled(can_edit_step),
-            ),
-        )
-        self._update_action_tooltips()
-
-    def _on_gate_state_changed(self, _state: int):
-        # 自动并行语义下，「检查点」仅用于强制关键步骤单独执行；这里无需联动并行开关
-        return
+        step_editor_state.apply_enabled_state(self)
 
     def _auto_detect_type_from_script(self):
-        """根据脚本/文件后缀自动识别步骤类型（可在高级设置中手动覆盖）"""
-        if self._type_manual_override:
+        """根据脚本后缀自动识别步骤类型，保留用户手动选择。"""
+        if self._type_manual_override or self.edit_script.isReadOnly():
             return
         current = self.combo_type.currentData()
         if current == "sub_workflow":
@@ -380,7 +269,8 @@ class StepEditorPanel(QWidget):
         if not self._prev_step_uid:
             act_prev.setEnabled(False)
 
-        chosen = menu.exec_(self.btn_dep_quick.mapToGlobal(self.btn_dep_quick.rect().bottomLeft()))
+        chosen = menu.exec(self.btn_dep_quick.mapToGlobal(self.btn_dep_quick.rect().bottomLeft()))
+        menu.deleteLater()
         if not chosen:
             return
         if chosen == act_none:
@@ -388,49 +278,40 @@ class StepEditorPanel(QWidget):
         elif chosen == act_prev:
             self._set_dep_quick_mode("prev")
         elif chosen == act_custom:
-            # 防御：高级设置默认隐藏；选择「自定义依赖」时需自动展开并显示依赖多选列表
-            if not self._extra_sections_visible:
-                self._extra_sections_visible = True
-                self.dep_summary.setVisible(True)
-                self.advanced.setVisible(True)
-                self._act_toggle_details.setText("隐藏高级设置")
             self.advanced.set_collapsed(False)
-            self._notify_status("自定义上游依赖：请在下方「上游依赖」中勾选依赖项，然后点击保存。")
-            # 展开后再滚动定位（让布局先完成），避免用户感觉「点了没反应」
-            QTimer.singleShot(0, lambda: self._ensure_widget_visible(self.dep_list))
-            try:
-                self.dep_list.setFocus()
-            except Exception:
-                pass
+            self.dep_list.setFocus()
+            QTimer.singleShot(0, self._reveal_dependency_picker)
+
+    def _reveal_dependency_picker(self):
+        if self.dep_list.hasFocus():
+            self._ensure_widget_visible(self.dep_list)
 
     def _set_dep_quick_mode(self, mode: str):
         """快捷设置依赖（通过高级依赖多选列表落地，保持能力一致）"""
-        if mode == "none":
-            for i in range(self.dep_list.count()):
-                self.dep_list.item(i).setCheckState(Qt.CheckState.Unchecked)
-        elif mode == "prev" and self._prev_step_uid:
+        if mode == "prev" and not self._prev_step_uid:
+            return
+        selected = self._prev_step_uid if mode == "prev" else None
+        changed = False
+        with QSignalBlocker(self.dep_list):
             for i in range(self.dep_list.count()):
                 item = self.dep_list.item(i)
-                item.setCheckState(
-                    Qt.CheckState.Checked
-                    if item.data(Qt.ItemDataRole.UserRole) == self._prev_step_uid
-                    else Qt.CheckState.Unchecked
-                )
-        self._refresh_dep_quick_text()
-        self._refresh_dependency_preview()
+                state = Qt.Checked if selected and item.data(Qt.UserRole) == selected else Qt.Unchecked
+                if item.checkState() != state:
+                    item.setCheckState(state)
+                    changed = True
+        if changed:
+            self._mark_dirty()
+            self._refresh_dep_quick_text()
+            self._refresh_dependency_preview()
 
     def _refresh_dep_quick_text(self):
-        deps = []
-        for i in range(self.dep_list.count()):
-            it = self.dep_list.item(i)
-            if it.checkState() == Qt.CheckState.Checked:
-                deps.append(it.data(Qt.ItemDataRole.UserRole))
+        deps = self._get_selected_dep_uids_from_ui()
         if not deps:
-            self.btn_dep_quick.setText("(无) ▾")
+            self.btn_dep_quick.setText("未设置" if not self._invalid_dependencies else "需修复")
         elif self._prev_step_uid and deps == [self._prev_step_uid]:
-            self.btn_dep_quick.setText("上一步 ▾")
+            self.btn_dep_quick.setText("上一步")
         else:
-            self.btn_dep_quick.setText(f"{len(deps)} 项 ▾")
+            self.btn_dep_quick.setText(f"{len(deps)} 项")
 
     def _notify_status(self, message: str):
         try:
@@ -454,7 +335,8 @@ class StepEditorPanel(QWidget):
 
     def _refresh_dependency_preview(self):
         """当 UI 中依赖选择发生变化时，启动防抖定时器刷新预览。"""
-        self._dep_refresh_timer.start()
+        if self._step_id is not None and not self._suppress_dirty:
+            self._dep_refresh_timer.start()
 
     def _do_refresh_dependency_preview(self):
         """防抖后的实际刷新"""
@@ -477,7 +359,9 @@ class StepEditorPanel(QWidget):
     def _show_dependency_preview_error(self, message: str) -> None:
         try:
             self.dep_warning.setText(message)
-            self.dep_summary.setVisible(True)
+            self.dep_warning.setToolTip(plain_text_tooltip(message))
+            self.dep_warning.show()
+            self.dep_counts.setText("预览失败")
             self.dep_summary.set_collapsed(False)
         except Exception:
             logger.warning("显示依赖预览错误失败", exc_info=True)
@@ -485,12 +369,6 @@ class StepEditorPanel(QWidget):
     def _ensure_widget_visible(self, widget: QWidget):
         """尽量把某个控件滚动到可见（用于「自定义依赖」后把依赖多选列表带到视口内）。"""
         try:
-            win = self.window()
-            scroll = getattr(win, "center_scroll", None)
-            if scroll and hasattr(scroll, "ensureWidgetVisible"):
-                scroll.ensureWidgetVisible(widget)
-                return
-            # 兜底：在更深层布局/嵌套滚动场景下，向上找最近的 QScrollArea
             p = self.parentWidget()
             while p:
                 if isinstance(p, QScrollArea):
@@ -500,16 +378,6 @@ class StepEditorPanel(QWidget):
         except Exception:
             pass
 
-    def _toggle_extra_sections(self):
-        self._extra_sections_visible = not self._extra_sections_visible
-        self.dep_summary.setVisible(self._extra_sections_visible)
-        self.advanced.setVisible(self._extra_sections_visible)
-        self._act_toggle_details.setText("隐藏高级设置" if self._extra_sections_visible else "显示高级设置")
-
-    def _show_dep_summary(self):
-        self.dep_summary.setVisible(True)
-        self.dep_summary.set_collapsed(False)
-    
     def load_step(self, step_id: int):
         """加载步骤（实现在 ui.step_editor_io）"""
         step_editor_io.load_step(self, step_id)
@@ -518,14 +386,6 @@ class StepEditorPanel(QWidget):
         """加载上游依赖步骤列表（实现在 ui.step_editor_io）"""
         step_editor_io.load_dependencies(self, step)
 
-    def _emit_navigate_from_item(self, item: QListWidgetItem):
-        try:
-            step_id = item.data(Qt.UserRole)
-            if step_id:
-                self.navigate_to_step.emit(int(step_id))
-        except Exception:
-            return
-
     def _refresh_dependency_summary(self, step: Step, *, override_dep_uids: list[str] | None = None):
         """刷新依赖摘要（只读展示 + 定位）
 
@@ -533,22 +393,16 @@ class StepEditorPanel(QWidget):
           - 用于 UI 预览（未保存前也能看到「已选依赖」）
           - 不改变数据库中 step.depends_on
         """
-        self.list_depends_on.clear()
-        self.list_dependents.clear()
-        self.dep_warning.setVisible(False)
-        self.dep_warning.setText("")
-
         steps = get_steps_by_workflow(step.workflow_id)
         by_uid = {s.uid: s for s in steps}
-        by_id = {s.id: s for s in steps}
-
-        depends_uids = list(override_dep_uids if override_dep_uids is not None else (step.get_depends_on() or []))
-        depends_steps = [by_uid.get(uid) for uid in depends_uids if by_uid.get(uid)]
-        dependents = [s for s in steps if step.uid in set(s.get_depends_on() or [])]
+        depends_uids = override_dep_uids
+        if depends_uids is None:
+            depends_uids = step_editor_io.dependencies_for_display(step) or []
+        depends_steps = [by_uid[uid] for uid in depends_uids if uid in by_uid]
+        dependents = [s for s in steps if step.uid in (step_editor_io.dependencies_for_display(s) or ())]
 
         # 执行阶段标签（用于 tooltip）
         try:
-            from database import list_stages, get_stage_order_map
             stages = list_stages(step.workflow_id)
             stage_uid_to_label = {st.uid: f"S{i + 1} {st.name}" for i, st in enumerate(stages)}
             stage_order = get_stage_order_map(step.workflow_id)
@@ -556,87 +410,44 @@ class StepEditorPanel(QWidget):
             stage_uid_to_label = {}
             stage_order = {}
 
-        def _label_for(s: Step) -> str:
-            suid = getattr(s, "stage_uid", None)
-            return stage_uid_to_label.get(suid, "")
-
-        # 「我依赖的步骤」
-        if not depends_steps:
-            item = QListWidgetItem("（无显式依赖）")
-            item.setFlags(Qt.ItemIsEnabled)
-            self.list_depends_on.addItem(item)
-        else:
-            for s in sorted(depends_steps, key=lambda x: x.order):
-                it = QListWidgetItem(f"{s.order + 1}. {s.name}")
-                it.setData(Qt.UserRole, s.id)
-                tip = _label_for(s)
-                if tip:
-                    it.setToolTip(f"{tip}\nuid={s.uid}")
-                self.list_depends_on.addItem(it)
-
-        # 「依赖我的步骤」
-        if not dependents:
-            item = QListWidgetItem("（暂无步骤依赖我）")
-            item.setFlags(Qt.ItemIsEnabled)
-            self.list_dependents.addItem(item)
-        else:
-            for s in sorted(dependents, key=lambda x: x.order):
-                it = QListWidgetItem(f"{s.order + 1}. {s.name}")
-                it.setData(Qt.UserRole, s.id)
-                tip = _label_for(s)
-                if tip:
-                    it.setToolTip(f"{tip}\nuid={s.uid}")
-                self.list_dependents.addItem(it)
-
-        # 轻量校验提示：依赖未来阶段（严格规则）
-        try:
-            cur_stage = int(stage_order.get(getattr(step, "stage_uid", None), 0) or 0)
-            bad = []
-            for uid in depends_uids:
-                dep = by_uid.get(uid)
-                if not dep:
-                    continue
-                dep_stage = int(stage_order.get(getattr(dep, "stage_uid", None), 0) or 0)
-                if dep_stage > cur_stage:
-                    bad.append(dep.name)
-            if bad:
-                self.dep_warning.setText(
-                    "当前上游依赖包含「未来阶段」的步骤（运行/保存阶段顺序时将被阻止）："
-                    + "、".join(bad[:6])
-                    + ("…" if len(bad) > 6 else "")
-                )
-                self.dep_warning.setVisible(True)
-        except Exception:
-            pass
-
-        # 默认收起，但一旦出现风险提示则自动展开，确保问题可见
-        has_warn = self.dep_warning.isVisible() and (self.dep_warning.text() or "").strip()
-        self.dep_inline_hint.setVisible(bool(has_warn))
-        self.dep_inline_hint.setText("⚠ 需调整" if has_warn else "")
-        if has_warn:
-            self.dep_summary.setVisible(True)
+        current_order = stage_order.get(self.combo_stage.currentData(), 0)
+        future = [s.name for s in depends_steps if stage_order.get(s.stage_uid, 0) > current_order]
+        warnings = []
+        if self._invalid_dependencies:
+            warnings.append("原上游依赖配置已损坏。请重新选择依赖后保存。")
+        if future:
+            warnings.append(f"上游包含未来阶段的步骤，无法运行。请调整依赖（{len(future)} 项）。")
+        message = "\n".join(warnings)
+        self.dep_warning.setText(message)
+        self.dep_warning.setToolTip(plain_text_tooltip("\n".join(warnings + future)))
+        self.dep_warning.setVisible(bool(message))
+        counts = f"上游 {len(depends_steps)} · 下游 {len(dependents)}"
+        self.dep_counts.setText("需调整" if message else counts)
+        if message:
             self.dep_summary.set_collapsed(False)
-
-        # 任务10：同步刷新 mini DAG
-        if hasattr(self, "mini_dag"):
-            self.mini_dag.set_data(step, depends_steps, dependents)
+        self.mini_dag.set_data(
+            step, depends_steps, dependents,
+            stage_labels=stage_uid_to_label, invalid=self._invalid_dependencies,
+        )
     
     def clear(self):
         """清空表单"""
         # #5: 清空属于"非用户编辑"，抑制脏标记
         self._suppress_dirty = True
         try:
+            self._dep_refresh_timer.stop()
             self._step_id = None
+            self._current_workflow_id = getattr(self.window(), "_current_workflow_id", None)
+            self._invalid_dependencies = False
+            self._prev_step_uid = None
+            self._current_target_uid = None
+            self._workflow_targets = []
             self._loaded_step_type = None  # H3: 清空后复位，避免残留类型参与迁移判定
             self.edit_name.clear()
             self._type_manual_override = False
             self._suppress_type_override = True
             try:
                 self.combo_type.setCurrentIndex(0)
-            finally:
-                self._suppress_type_override = False
-            self._suppress_type_override = True
-            try:
                 self._on_type_changed()
             finally:
                 self._suppress_type_override = False
@@ -649,31 +460,21 @@ class StepEditorPanel(QWidget):
             self.edit_timeout.setValue(0)
             self.edit_retry.setValue(0)
             self.check_gate.setChecked(False)
-            self.btn_dep_quick.setText("(无) ▾")
-            self.dep_inline_hint.setVisible(False)
-            self.dep_inline_hint.setText("")
+            self.btn_dep_quick.setText("未设置")
+            self.dep_counts.clear()
             self.combo_stage.clear()
             self.check_skip_on_success.setChecked(False)
             self.dep_list.clear()
-            self.list_depends_on.clear()
-            self.list_dependents.clear()
             self.dep_warning.setVisible(False)
-            self.dep_warning.setText("")
+            self.dep_warning.clear()
+            self.dep_warning.setToolTip("")
             self.dep_summary.set_collapsed(True)
-            self.dep_summary.setVisible(False)
-            self.advanced.setVisible(False)
-            self._extra_sections_visible = False
-            self._act_toggle_details.setText("显示高级设置")
-            self._set_context_banner("未选中步骤。点击步骤可在此编辑；先点击阶段再点「添加步骤」，新步骤会默认进入该阶段。")
+            self.advanced.set_collapsed(True)
             self.combo_target_workflow.clear()
-            self.edit_target_search.clear()
-            self.combo_target_scope.setCurrentIndex(0)
+            self._reset_target_filters()
             self._apply_enabled_state()
-            # 任务4：clear 后显示空白状态（context_banner 隐藏，empty_state_widget 显示）
             self.show_empty_context()
-            # 任务10：clear 后清空 mini DAG
-            if hasattr(self, "mini_dag"):
-                self.mini_dag.set_data(None, [], [])
+            self.mini_dag.set_data(None, [], [])
         finally:
             self._suppress_dirty = False
         # clear 完毕复位脏标记
@@ -765,11 +566,17 @@ class StepEditorPanel(QWidget):
                 if reply != QMessageBox.Yes:
                     return False
 
-        deps = []
-        for i in range(self.dep_list.count()):
-            item = self.dep_list.item(i)
-            if item.checkState() == Qt.Checked:
-                deps.append(item.data(Qt.UserRole))
+        if self.combo_stage.count() and self.combo_stage.currentIndex() < 0:
+            msg_warning(self, self._dark, "阶段无效", "原执行阶段已失效，请选择一个执行阶段。")
+            return False
+        deps = self._get_selected_dep_uids_from_ui()
+        if self._invalid_dependencies:
+            reply = msg_question(
+                self, self._dark, "修复上游依赖",
+                f"原上游依赖配置已损坏。确定用当前选择的 {len(deps)} 个上游步骤覆盖原配置吗？",
+            )
+            if reply != QMessageBox.Yes:
+                return False
 
         # ROI-2: 显式输出声明，分号分隔；留空保存为 NULL（监听冲突检测回退到推断）
         output_paths = [p.strip() for p in self.edit_output_paths.text().split(";") if p.strip()]
@@ -798,6 +605,10 @@ class StepEditorPanel(QWidget):
         if step_type == "sub_workflow" and script_path:
             update_recent_workflow(script_path)
 
+        if self._invalid_dependencies:
+            self._invalid_dependencies = False
+            self._refresh_dep_quick_text()
+            self._refresh_dependency_preview()
         # #5: 保存成功后复位脏标记
         self.reset_dirty_state()
         # H3: 保存成功后同步加载类型（迁移后第二次保存不再重复提示）
@@ -921,6 +732,12 @@ class StepEditorPanel(QWidget):
         """刷新目标工作流下拉选项（实现在 ui.step_editor_io）"""
         step_editor_io.refresh_target_options(self, text)
 
+    def _reset_target_filters(self):
+        with QSignalBlocker(self.edit_target_search), QSignalBlocker(self.combo_target_scope):
+            self.edit_target_search.clear()
+            self.edit_target_search.setToolTip("")
+            self.combo_target_scope.setCurrentIndex(0)
+
     def _on_type_changed(self):
         """步骤类型变更时更新 UI"""
         if (not self._suppress_type_override) and (self._step_id is not None):
@@ -932,22 +749,16 @@ class StepEditorPanel(QWidget):
         # 切换脚本行和子工作流选择行的可见性
         self.script_label.setVisible(not is_sub)
         self.script_row.setVisible(not is_sub)
-        self.target_workflow_row.setVisible(is_sub)
-        self.sub_workflow_filter_widget.setVisible(is_sub)
+        self.sub_workflow_label.setVisible(is_sub)
+        self.combo_target_workflow.setVisible(is_sub)
+        self.sub_workflow_filter_widget.setVisible(is_sub and self._edit_enabled)
         
         # 子工作流类型时隐藏工作目录（子工作流不需要）
         self.label_cwd.setVisible(not is_sub)
         self.cwd_row.setVisible(not is_sub)
         
-        if is_sub:
-            # 确保工作流列表已加载
-            if not self._workflow_targets:
-                self._load_workflow_targets(self._current_target_uid)
-
     def _on_target_changed(self):
-        """目标工作流变更时更新"""
-        # 不再需要更新 edit_script，因为子工作流类型时使用下拉框
-        pass
+        self._current_target_uid = self.combo_target_workflow.currentData()
 
     def _validate_sub_workflow_cycle(self, target_uid: str) -> bool:
         with get_session() as session:
