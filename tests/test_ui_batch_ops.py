@@ -8,11 +8,9 @@
 from __future__ import annotations
 
 import os
-import sys
-from pathlib import Path
+from unittest.mock import Mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 import database
 import stage_mutation_service
@@ -100,7 +98,9 @@ def test_batch_delete_steps_not_edit_enabled_shows_info(monkeypatch):
         panel.close()
 
 
-def test_batch_delete_steps_confirm_deletes_and_reloads(monkeypatch):
+def test_batch_delete_steps_confirm_deletes_and_reloads(monkeypatch, tmp_path):
+    from _schema_guard_utils import _use_temp_database
+    _use_temp_database(monkeypatch, tmp_path)
     panel = _make_panel()
     try:
         calls = _install_msg_stubs(monkeypatch, question_answer=QMessageBox.Yes)
@@ -185,7 +185,7 @@ def test_batch_change_stage_no_rows_or_target_returns(monkeypatch):
         calls = _install_msg_stubs(monkeypatch)
         moved = []
         monkeypatch.setattr(
-            stage_mutation_service, "move_step_to_stage",
+            stage_mutation_service, "move_steps_to_stage",
             lambda workflow_id, sid, stage_uid: moved.append((workflow_id, sid, stage_uid)),
         )
 
@@ -205,7 +205,7 @@ def test_batch_change_stage_not_edit_enabled_shows_info(monkeypatch):
         calls = _install_msg_stubs(monkeypatch)
         moved = []
         monkeypatch.setattr(
-            stage_mutation_service, "move_step_to_stage",
+            stage_mutation_service, "move_steps_to_stage",
             lambda workflow_id, sid, stage_uid: moved.append((workflow_id, sid, stage_uid)),
         )
         panel._edit_enabled = False
@@ -225,17 +225,17 @@ def test_batch_change_stage_success_moves_all_and_reloads(monkeypatch):
     panel = _make_panel()
     try:
         calls = _install_msg_stubs(monkeypatch)
-        moved = []
+        moved = Mock(return_value=True)
         loaded = []
-        monkeypatch.setattr(
-            stage_mutation_service, "move_step_to_stage",
-            lambda workflow_id, sid, stage_uid: moved.append((workflow_id, sid, stage_uid)),
-        )
+        changed = Mock()
+        panel.steps_changed.connect(changed)
+        monkeypatch.setattr(stage_mutation_service, "move_steps_to_stage", moved)
         monkeypatch.setattr(panel, "load_steps", lambda workflow_id: loaded.append(workflow_id))
 
-        panel._batch_change_stage([0, 1, 2, 99], "t1")
+        panel._batch_change_stage([0, 1, 2, 1, 99], "t1")
 
-        assert moved == [(7, 11, "t1"), (7, 12, "t1")]
+        moved.assert_called_once_with(7, [11, 12], "t1")
+        changed.assert_called_once_with()
         assert loaded == [7]
         assert calls == []
     finally:
@@ -251,7 +251,7 @@ def test_batch_change_stage_db_error_shows_critical(monkeypatch):
         def boom(workflow_id, sid, stage_uid):
             raise RuntimeError("move boom")
 
-        monkeypatch.setattr(stage_mutation_service, "move_step_to_stage", boom)
+        monkeypatch.setattr(stage_mutation_service, "move_steps_to_stage", boom)
         monkeypatch.setattr(panel, "load_steps", lambda workflow_id: loaded.append(workflow_id))
 
         panel._batch_change_stage([1, 2], "t1")

@@ -6,7 +6,7 @@
 def build_run_tab(window, *, ui):
     run_page = ui.QWidget()
     run_page_layout = ui.QVBoxLayout(run_page)
-    run_page_layout.setContentsMargins(0, 0, 0, 0)
+    run_page_layout.setContentsMargins(0, 10, 0, 0)
     run_page_layout.setSpacing(0)
     window.run_splitter = ui.QSplitter(ui.Qt.Vertical)
     window.run_splitter.setObjectName("RunSplitter")

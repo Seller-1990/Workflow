@@ -532,18 +532,18 @@ def execute_steps(
     completed_steps = 0
     failed_details = []  # 收集失败步骤摘要
 
-    # R2-#1: 预取改为 local 变量，避免父子 sub_workflow 共享 self 属性互相覆盖
-    # 沿调用链把 prev_step_status_map 传给 _execute_single_step / _execute_parallel_steps
-    try:
-        prev_step_status_map = eng._build_prev_step_status_map(
-            workflow.id,
-            exclude_run_history_id=run_history_id,
-            running_status_value=eng.RunStatus.RUNNING.value,
-            pending_status_value=eng.RunStatus.PENDING.value,
-        )
-    except Exception as e:
-        logger.warning("预取上次步骤状态失败，回退按步查询: %s", e)
-        prev_step_status_map = None
+    # 仅选中步骤需要判断是否跳过时读取历史，父子运行各自保留本次结果。
+    prev_step_status_map = None
+    if any(getattr(step, "skip_on_success", False) for step in steps):
+        try:
+            prev_step_status_map = eng._build_prev_step_status_map(
+                workflow.id,
+                exclude_run_history_id=run_history_id,
+                running_status_value=eng.RunStatus.RUNNING.value,
+                pending_status_value=eng.RunStatus.PENDING.value,
+            )
+        except Exception as e:
+            logger.warning("预取上次步骤状态失败，回退按步查询: %s", e)
 
     stage_map = eng.get_stage_order_map(workflow.id)
     batches = engine.compute_batches(workflow, steps, stage_map)

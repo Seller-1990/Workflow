@@ -14,10 +14,6 @@ _R = CORNER_RADIUS["default"]
 
 
 def build_shell_theme_tokens(colors: dict, dark: bool) -> dict:
-    # V9：统一调色板——浅色与暗色均从 theme.py 的 COLORS/DARK_COLORS 派生（Indigo + Zinc 灰阶）。
-    # AA-safe 强调色（primary_aa/success_aa/danger_aa）保证白底对比度 ≥ 4.5:1。
-    # on_primary/indicator_bg/indicator_border 一并透传，token 化硬编码字面量。
-    # V9：新增 indigo_weak/violet/teal 透传，消除散落的 blue_weak:#e9eefc。
     return {
         "bg": colors["surface_primary"],
         "paper": colors["surface_card"],
@@ -30,6 +26,8 @@ def build_shell_theme_tokens(colors: dict, dark: bool) -> dict:
         "line": colors["border"],
         "line_strong": colors["divider_strong"],
         "blue": colors["primary_aa"],
+        "accent": colors["primary"],
+        "contrast": colors["text_inverse"],
         "blue_hover": colors["primary_hover"],
         "blue_weak": colors["indigo_weak"],   # V9：统一 indigo_weak
         "indigo_weak": colors["indigo_weak"],
@@ -68,7 +66,7 @@ def left_panel_stylesheet(tokens: dict) -> str:
         }}
         QLabel#BrandName {{
             color: {w["ink"]};
-            font-size: 18px;
+            font-size: 19px;
             font-weight: 760;
         }}
         QLabel#BrandSubtitle {{
@@ -77,12 +75,15 @@ def left_panel_stylesheet(tokens: dict) -> str:
         }}
         QLabel#BrandDeveloper {{
             color: {w["faint"]};
-            font-size: 10px;
+            font-size: 11px; padding: 8px 6px 2px 6px;
         }}
         QLabel#SidebarLabel {{
             color: {w["muted"]};
-            font-size: 11px;
-            font-weight: 760;
+            font-size: 12px;
+            margin-top: 6px;
+            padding: 12px 6px 2px;
+            border-top: 1px solid {w["line"]};
+            font-weight: 600;
         }}
         QWidget#foldBar {{
             background: transparent;
@@ -116,7 +117,7 @@ def center_panel_stylesheet(tokens: dict) -> str:
         }}
         QLabel#WorkflowTitle {{
             color: {w["ink"]};
-            font-size: 28px;
+            font-size: 22px;
             font-weight: 780;
         }}
         QLabel#WorkflowMeta {{
@@ -124,7 +125,7 @@ def center_panel_stylesheet(tokens: dict) -> str:
             font-size: 12px;
         }}
         QLabel#RunStateChip {{
-            padding: 0 6px;
+            padding: 0;
             color: {w["green"]};
             background: transparent;
             border: none;
@@ -139,38 +140,31 @@ def center_panel_stylesheet(tokens: dict) -> str:
         QLabel#RunStateChip[state="stopping"] {{
             color: {w["red"]};
         }}
-        QPushButton#PrimaryAction {{
-            min-height: 32px;
-            padding: 0 14px;
-            color: {w["blue"]};
-            background: {w["blue_weak"]};
-            border: 1px solid {w["blue"]};
-            border-radius: {_R}px;
-            font-weight: 700;
-            text-align: center;
+        QPushButton#SaveAction {{
+            background: {w["panel"]}; border: 1px solid {w["line"]};
+            border-radius: 6px; padding: 0;
         }}
-        QPushButton#PrimaryAction:hover {{
-            background: {w["blue_hover_bg"]};
-            border: 1px solid {w["blue_hover"]};
+        QPushButton#SaveAction:disabled {{ background: transparent; border-color: transparent; }}
+        QPushButton#SaveAction:hover, QPushButton#SaveAction:focus {{ border-color: {w["accent"]}; }}
+        QPushButton#PrimaryAction, QToolButton#RunMenu, QPushButton#DangerAction {{
+            color: {w["contrast"]}; background: {w["accent"]};
+            padding: 0; border: none; font-weight: 600;
+            border-top-left-radius: 7px; border-bottom-left-radius: 7px;
+            border-top-right-radius: 0; border-bottom-right-radius: 0;
         }}
-        QPushButton#PrimaryAction:pressed {{
-            background: {w["blue_hover_bg"]};
-            border: 1px solid {w["blue"]};
+        QToolButton#RunMenu {{
+            border-top-left-radius: 0; border-bottom-left-radius: 0;
+            border-top-right-radius: 7px; border-bottom-right-radius: 7px;
+            border-left: 1px solid {rgba(w["contrast"], 0.27)};
         }}
-        QPushButton#PrimaryAction:disabled {{
-            background: {w["panel_soft"]};
-            color: {w["faint"]};
-            border: 1px solid {w["line"]};
+        QToolButton#RunMenu::menu-indicator {{ image: none; width: 0; }}
+        QPushButton#PrimaryAction:hover, QToolButton#RunMenu:hover,
+        QPushButton#PrimaryAction:focus, QToolButton#RunMenu:focus {{ background: {w["blue_hover"]}; }}
+        QPushButton#PrimaryAction:disabled, QToolButton#RunMenu:disabled {{
+            background: {w["line"]}; color: {w["muted"]};
         }}
         QPushButton#DangerAction {{
-            min-height: 32px;
-            padding: 0 14px;
-            color: {w["red"]};
-            background: {w["red_weak"]};
-            border: 1px solid {w["red"]};
-            border-radius: {_R}px;
-            font-weight: 700;
-            text-align: center;
+            color: {w["red"]}; background: {w["red_weak"]}; border: 1px solid {w["red"]};
         }}
         QPushButton#DangerAction:hover {{
             background: {w["red_hover_bg"]};
@@ -183,8 +177,8 @@ def center_panel_stylesheet(tokens: dict) -> str:
             border: 1px solid {rgba(w["red"], 0.45)};
         }}
         QToolButton#IconButton {{
-            min-width: 36px;
-            min-height: 36px;
+            min-width: 30px;
+            min-height: 30px;
             padding: 0;
             color: {w["muted"]};
             background: {w["panel"]};
@@ -197,8 +191,8 @@ def center_panel_stylesheet(tokens: dict) -> str:
             border-color: {w["line_strong"]};
         }}
         QToolButton#DangerIconButton {{
-            min-width: 36px;
-            min-height: 36px;
+            min-width: 30px;
+            min-height: 30px;
             color: {w["red"]};
             background: {w["red_weak"]};
             border: none;
@@ -207,7 +201,7 @@ def center_panel_stylesheet(tokens: dict) -> str:
         }}
         QPushButton#ViewSwitch, QPushButton#ViewSwitchActive {{
             min-height: 30px;
-            padding: 0 12px;
+            padding: 0 9px;
             border-radius: {_R}px;
             font-weight: 700;
             text-align: center;
@@ -217,11 +211,11 @@ def center_panel_stylesheet(tokens: dict) -> str:
             background: transparent;
             border: 1px solid transparent;
         }}
-        QPushButton#ViewSwitch:hover {{
-            border-color: {w["line"]};
+        QPushButton#ViewSwitch:hover, QPushButton#ViewSwitch:focus, QPushButton#ViewSwitchActive:focus {{
+            border-color: {w["line_strong"]};
         }}
         QPushButton#ViewSwitchActive {{
-            color: {w["ink"]};
+            color: {w["blue"]};
             background: {w["panel"]};
             border: 1px solid {w["line"]};
         }}
@@ -254,8 +248,8 @@ def right_panel_stylesheet(tokens: dict) -> str:
             border: none;
         }}
         QToolButton#IconButton {{
-            min-width: 36px;
-            min-height: 36px;
+            min-width: 30px;
+            min-height: 30px;
             padding: 0;
             color: {w["muted"]};
             background: {w["panel"]};

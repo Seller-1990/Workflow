@@ -1,44 +1,22 @@
 # -*- coding: utf-8 -*-
-"""步骤详情编辑器 UI 构建（自 step_editor 纯移动提取，行为不变）。
+"""Build the step inspector inside the main window's scroll area."""
 
-每个函数的首个参数 ``panel`` 即 StepEditorPanel 实例；跨方法调用一律走
-``panel._xxx`` 委托方法，保持原有动态分发语义。
-"""
-
-import sys
-
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
-    QWidget,
-    QVBoxLayout,
-    QHBoxLayout,
-    QLineEdit,
-    QComboBox,
-    QCheckBox,
-    QPushButton,
-    QToolButton,
-    QLabel,
-    QMenu,
-    QStyle,
-    QSizePolicy,
+    QCheckBox, QComboBox, QGridLayout, QHBoxLayout, QLabel, QPushButton,
+    QSizePolicy, QStyle, QVBoxLayout, QWidget,
 )
-from PySide6.QtCore import Qt
 
 from config import StepType
-from ui.collapsible_section import CollapsibleSection
-from ui.mini_dag import MiniDagWidget
-from ui.step_run_controls import create_step_run_controls
+from ui.icons import icon
 from ui.step_editor_sections import (
-    create_advanced_settings_section,
-    create_dependency_summary_section,
+    InspectorLineEdit, create_advanced_settings_section, create_dependency_summary_section,
 )
-from ui.theme import (
-    COLORS,
-    get_colors,
-    get_menu_stylesheet,
-    get_danger_button_stylesheet,
-)
+from ui.step_run_controls import create_step_run_controls
+from ui.text_utils import plain_text_tooltip
+from ui.theme import get_colors
 
-# 退役步骤类型（历史 excel/powerbi 步骤仍可编辑展示，但不再允许新建/自动应用）
+# 历史 Excel 和 Power BI 步骤仍可编辑展示，但不允许新建或自动应用。
 RETIRED_STEP_TYPES = {
     "excel_powerquery": "Excel",
     "powerbi_refresh": "Power BI",
@@ -56,12 +34,7 @@ def retired_type_display(value: str) -> str:
 
 
 def add_retired_type_placeholder(combo: QComboBox, step_type: str) -> int:
-    """追加禁用的「已停用(原类型:…)」占位项，返回其 index。
-
-    占位项携带真实 data（step_type），保证加载历史退役类型步骤时
-    下拉「当前值」始终等于步骤的真实类型，保存可忠实回写；禁用使
-    用户不能主动改选到退役类型。
-    """
+    """禁用的占位项仍携带原始类型，保存历史步骤时可忠实回写。"""
     combo.addItem(f"已停用(原类型:{retired_type_display(step_type)})", step_type)
     index = combo.count() - 1
     item = combo.model().item(index)
@@ -71,333 +44,222 @@ def add_retired_type_placeholder(combo: QComboBox, step_type: str) -> int:
 
 
 def setup_ui(panel):
-    """设置 UI"""
+    panel.setObjectName("StepInspector")
+    panel.setAttribute(Qt.WA_StyledBackground)
     layout = QVBoxLayout(panel)
-    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setContentsMargins(2, 4, 2, 8)
+    layout.setSpacing(0)
+    panel.empty_state_widget = _empty_state(panel)
+    layout.addWidget(panel.empty_state_widget)
 
-    # 卡片区块（iOS 极简一致性：与 DAG/运行历史相同的 CollapsibleSection）
-    panel.section = CollapsibleSection("步骤详情编辑器", collapsed=False)
-    group_layout = panel.section.body_layout
+    panel.section = QWidget()
+    form = QVBoxLayout(panel.section)
+    form.setContentsMargins(0, 0, 0, 0)
+    form.setSpacing(10)
+    form.addLayout(_basic_fields(panel))
+    form.addWidget(create_step_run_controls(panel))
 
-    # 右侧「更多」：默认隐藏高级区块，保持定稿 UI 的紧凑外观
-    panel.btn_more = QToolButton()
-    panel.btn_more.setAutoRaise(True)
-    panel.btn_more.setIcon(panel.style().standardIcon(QStyle.SP_TitleBarMenuButton))
-    panel.btn_more.setAccessibleName("更多操作")
-    panel.btn_more.setToolTip("更多操作：高级设置、依赖摘要")
-    panel.section.header_actions_layout.addWidget(panel.btn_more)
+    summary = create_dependency_summary_section()
+    panel.dep_summary = summary.section
+    panel.dep_warning = summary.warning
+    panel.dep_counts = summary.counts
+    panel.mini_dag = summary.dag
+    panel.mini_dag.step_activated.connect(panel.navigate_to_step)
+    form.addWidget(panel.dep_summary)
+    _bind_advanced_settings(panel)
+    form.addWidget(panel.advanced)
+    panel.edit_actions = _edit_actions(panel)
+    form.addWidget(panel.edit_actions)
+    form.addStretch(1)
+    layout.addWidget(panel.section)
 
-    panel._more_menu = QMenu(panel)
-    panel._more_menu.setStyleSheet(get_menu_stylesheet(panel._dark))
-    panel._act_toggle_details = panel._more_menu.addAction("显示高级设置")
-    panel._act_toggle_details.setToolTip("展开或隐藏高级设置")
-    panel._act_toggle_details.triggered.connect(panel._toggle_extra_sections)
-    panel._act_show_dep = panel._more_menu.addAction("查看依赖摘要")
-    panel._act_show_dep.setToolTip("查看当前步骤的上游依赖和下游引用")
-    panel._act_show_dep.triggered.connect(panel._show_dep_summary)
-    panel.btn_more.setMenu(panel._more_menu)
-    panel.btn_more.setPopupMode(QToolButton.InstantPopup)
 
-    panel.context_banner = QLabel()
-    panel.context_banner.setWordWrap(False)
-    panel.context_banner.setFixedHeight(30)
-    panel.context_banner.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-    panel.context_banner.setMinimumWidth(0)
-    panel.context_banner.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-    panel.context_banner.setText("未选中步骤：点击卡片编辑；选阶段后添加步骤会进入该阶段。")
-    group_layout.addWidget(panel.context_banner)
+def _empty_state(panel) -> QWidget:
+    widget = QWidget()
+    widget.setObjectName("InspectorEmptyState")
+    layout = QVBoxLayout(widget)
+    layout.setContentsMargins(0, 24, 0, 24)
+    layout.setSpacing(8)
+    layout.addStretch(1)
+    panel.empty_icon = QLabel()
+    panel.empty_title = QLabel()
+    panel.empty_title.setObjectName("InspectorPrompt")
+    panel.empty_stats = QLabel()
+    panel.empty_last_run = QLabel()
+    for label in (panel.empty_icon, panel.empty_title, panel.empty_stats, panel.empty_last_run):
+        label.setAlignment(Qt.AlignCenter)
+        label.setTextFormat(Qt.PlainText)
+        label.setWordWrap(True)
+        layout.addWidget(label)
+    panel.btn_empty_new_step = QPushButton("新建步骤")
+    panel.btn_empty_new_step.setObjectName("InspectorPrimary")
+    panel.btn_empty_new_step.setMinimumSize(124, 34)
+    panel.btn_empty_new_step.clicked.connect(panel._new_step)
+    layout.addWidget(panel.btn_empty_new_step, alignment=Qt.AlignHCenter)
+    layout.addStretch(2)
+    return widget
 
-    # 任务4：Inspector 空白状态——未选中步骤时展示工作流摘要、快捷键、最近运行
-    panel.empty_state_widget = QWidget()
-    panel.empty_state_widget.setObjectName("InspectorEmptyState")
-    empty_layout = QVBoxLayout(panel.empty_state_widget)
-    empty_layout.setContentsMargins(20, 24, 20, 24)
-    empty_layout.setSpacing(12)
 
-    # 图标 + 引导标题
-    panel.empty_icon = QLabel("📋")
-    panel.empty_icon.setObjectName("EmptyIcon")
-    panel.empty_icon.setAlignment(Qt.AlignCenter)
-    panel.empty_icon.setStyleSheet("font-size: 36px; background: transparent;")
-    empty_layout.addWidget(panel.empty_icon)
+class _InspectorCombo(QComboBox):
+    def initStyleOption(self, option):
+        super().initStyleOption(option)
+        rect = self.style().subControlRect(QStyle.CC_ComboBox, option, QStyle.SC_ComboBoxEditField, self)
+        option.currentText = self.fontMetrics().elidedText(option.currentText, Qt.ElideRight, max(0, rect.width() - 6))
 
-    panel.empty_title = QLabel("选择一个步骤以编辑")
-    panel.empty_title.setObjectName("EmptyTitle")
-    panel.empty_title.setAlignment(Qt.AlignCenter)
-    panel.empty_title.setStyleSheet("font-size: 15px; font-weight: 600; background: transparent;")
-    empty_layout.addWidget(panel.empty_title)
 
-    panel.empty_hint = QLabel("或开启编辑模式后新建步骤")
-    panel.empty_hint.setObjectName("EmptyHint")
-    panel.empty_hint.setAlignment(Qt.AlignCenter)
-    panel.empty_hint.setStyleSheet("font-size: 12px; background: transparent;")
-    empty_layout.addWidget(panel.empty_hint)
+def _combo(label: str) -> QComboBox:
+    combo = _InspectorCombo()
+    combo.setAccessibleName(label)
+    combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+    combo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+    combo.currentTextChanged.connect(lambda text: combo.setToolTip(plain_text_tooltip(text)))
+    return combo
 
-    # 分隔
-    panel.empty_sep = QLabel("")
-    panel.empty_sep.setFixedHeight(1)
-    panel.empty_sep.setObjectName("EmptySeparator")
-    _c = get_colors(panel._dark)
-    panel.empty_sep.setStyleSheet(f"background: {_c['border']}; margin: 8px 0;")
-    empty_layout.addWidget(panel.empty_sep)
 
-    panel.empty_summary = QLabel("工作流摘要")
-    panel.empty_summary.setObjectName("Eyebrow")
-    empty_layout.addWidget(panel.empty_summary)
-
-    panel.empty_stats = QLabel("0 阶段 · 0 步 · 未运行")
-    panel.empty_stats.setObjectName("WorkflowMeta")
-    panel.empty_stats.setWordWrap(True)
-    empty_layout.addWidget(panel.empty_stats)
-
-    panel.empty_shortcuts = QLabel(
-        "快捷键：\n"
-        "  F5 - 运行/停止\n"
-        "  Shift+F5 - 停止运行\n"
-        "  Ctrl+S - 保存"
-    )
-    panel.empty_shortcuts.setObjectName("WorkflowMeta")
-    panel.empty_shortcuts.setWordWrap(True)
-    empty_layout.addWidget(panel.empty_shortcuts)
-
-    panel.empty_last_run = QLabel("最近运行：无")
-    panel.empty_last_run.setObjectName("WorkflowMeta")
-    panel.empty_last_run.setWordWrap(True)
-    empty_layout.addWidget(panel.empty_last_run)
-
-    empty_layout.addStretch(1)
-
-    panel.btn_empty_new_step = QPushButton("+ 新建步骤")
-    panel.btn_empty_new_step.setObjectName("PrimaryAction")
-    panel.btn_empty_new_step.setEnabled(False)
-    panel.btn_empty_new_step.setToolTip("开启编辑模式后可新建步骤")
-    panel.btn_empty_new_step.setAccessibleName("新建步骤")
-    panel.btn_empty_new_step.setFixedWidth(160)
-    empty_layout.addWidget(panel.btn_empty_new_step, alignment=Qt.AlignCenter)
-
-    panel.empty_state_widget.hide()
-    group_layout.addWidget(panel.empty_state_widget)
-
-    panel.section.title_label.setText("步骤设置")
-    panel.section.btn_toggle.hide()
-
-    # ── 基础信息 ──
-    basic_widget = QWidget()
-    basic_layout = QVBoxLayout(basic_widget)
-    basic_layout.setContentsMargins(0, 0, 0, 0)
-    basic_layout.setSpacing(8)
-
-    # Row 0: 步骤名称（独占一行的标签 + 输入；保留紧凑布局）
-    name_row = QWidget()
-    name_row_layout = QHBoxLayout(name_row)
-    name_row_layout.setContentsMargins(0, 0, 0, 0)
-    name_row_layout.setSpacing(8)
-
-    label_name = QLabel("名称")
-    label_name.setFixedWidth(56)
-    name_row_layout.addWidget(label_name)
-    panel.edit_name = QLineEdit()
-    panel.edit_name.setFixedHeight(30)
-    panel.edit_name.setMinimumWidth(0)
-    panel.edit_name.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    panel.edit_name.setToolTip("步骤在编排视图、运行历史和日志中显示的名称")
-    name_row_layout.addWidget(panel.edit_name, stretch=1)
-
-    basic_layout.addWidget(name_row)
-
-    type_stage_row = QWidget()
-    type_stage_layout = QHBoxLayout(type_stage_row)
-    type_stage_layout.setContentsMargins(0, 0, 0, 0)
-    type_stage_layout.setSpacing(8)
-    panel.label_type = QLabel("类型")
-    panel.label_type.setFixedWidth(56)
-    type_stage_layout.addWidget(panel.label_type)
-    panel.combo_type = QComboBox()
+def _basic_fields(panel) -> QGridLayout:
+    grid = QGridLayout()
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(9)
+    grid.setColumnStretch(1, 1)
+    panel.edit_name = InspectorLineEdit()
+    panel.edit_name.setAccessibleName("步骤名称")
+    panel.combo_type = _combo("步骤类型")
     for value, display in StepType.choices():
         panel.combo_type.addItem(display, value)
-    # 构建期：为每个已知退役类型追加禁用的占位项（未知历史类型由加载期动态兜底）
     for retired in RETIRED_STEP_TYPES:
         add_retired_type_placeholder(panel.combo_type, retired)
-    panel.combo_type.setFixedHeight(30)
-    panel.combo_type.setMinimumWidth(0)
-    panel.combo_type.setMinimumContentsLength(0)
-    panel.combo_type.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    panel.combo_type.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    panel.combo_type.setToolTip("步骤的执行器类型，可由脚本后缀自动识别，也可手动调整")
     panel.combo_type.currentIndexChanged.connect(panel._on_type_changed)
-    type_stage_layout.addWidget(panel.combo_type, stretch=1)
+    panel.combo_stage = _combo("执行阶段")
+    panel.combo_stage.currentIndexChanged.connect(panel._refresh_dependency_preview)
+    fields = (("名称", panel.edit_name), ("类型", panel.combo_type), ("阶段", panel.combo_stage))
+    for row, (text, field) in enumerate(fields):
+        label = QLabel(text)
+        label.setBuddy(field)
+        grid.addWidget(label, row, 0)
+        grid.addWidget(field, row, 1)
 
-    stage_label = QLabel("阶段")
-    stage_label.setFixedWidth(48)
-    type_stage_layout.addWidget(stage_label)
-    panel.combo_stage = QComboBox()
-    panel.combo_stage.setFixedHeight(30)
-    panel.combo_stage.setMinimumWidth(0)
-    panel.combo_stage.setMinimumContentsLength(0)
-    panel.combo_stage.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    panel.combo_stage.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    panel.combo_stage.setToolTip("步骤所在阶段。阶段是大顺序屏障，后续阶段会等待前序阶段完成。")
-    type_stage_layout.addWidget(panel.combo_stage, stretch=1)
-    basic_layout.addWidget(type_stage_row)
-
-    panel.target_workflow_row = QWidget()
-    target_workflow_layout = QHBoxLayout(panel.target_workflow_row)
-    target_workflow_layout.setContentsMargins(0, 0, 0, 0)
-    target_workflow_layout.setSpacing(8)
     panel.sub_workflow_label = QLabel("目标")
-    panel.sub_workflow_label.setFixedWidth(56)
-    target_workflow_layout.addWidget(panel.sub_workflow_label)
-    panel.combo_target_workflow = QComboBox()
-    panel.combo_target_workflow.setFixedHeight(30)
-    panel.combo_target_workflow.setMinimumWidth(0)
-    panel.combo_target_workflow.setMinimumContentsLength(0)
-    panel.combo_target_workflow.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-    panel.combo_target_workflow.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    panel.combo_target_workflow.setToolTip("子工作流步骤要调用的目标工作流")
+    panel.combo_target_workflow = _combo("目标工作流")
+    panel.combo_target_workflow.setPlaceholderText("请选择工作流")
     panel.combo_target_workflow.currentIndexChanged.connect(panel._on_target_changed)
-    target_workflow_layout.addWidget(panel.combo_target_workflow, stretch=1)
-    panel.target_workflow_row.setVisible(False)
-    basic_layout.addWidget(panel.target_workflow_row)
+    grid.addWidget(panel.sub_workflow_label, 3, 0)
+    grid.addWidget(panel.combo_target_workflow, 3, 1)
+    panel.sub_workflow_label.hide()
+    panel.combo_target_workflow.hide()
 
-    # U-P2-4: 脚本路径独立成行，避免与名称/目标工作流共挤
+    panel.script_label = QLabel("脚本")
     panel.script_row = QWidget()
-    script_layout = QHBoxLayout(panel.script_row)
-    script_layout.setContentsMargins(0, 0, 0, 0)
-    script_layout.setSpacing(8)
-
-    panel.script_label = QLabel("路径")
-    panel.script_label.setFixedWidth(56)
-    script_layout.addWidget(panel.script_label)
-
-    panel.edit_script = QLineEdit()
-    panel.edit_script.setFixedHeight(30)
-    panel.edit_script.setMinimumWidth(0)
-    panel.edit_script.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
-    panel.edit_script.setPlaceholderText("选择脚本或文件路径…")
-    panel.edit_script.setToolTip("当前步骤要执行的脚本、Excel、Power BI 文件，或子工作流 ID")
+    script = QHBoxLayout(panel.script_row)
+    script.setContentsMargins(0, 0, 0, 0)
+    script.setSpacing(6)
+    panel.edit_script = InspectorLineEdit(path=True)
+    panel.edit_script.setAccessibleName("脚本或文件路径")
+    panel.edit_script.setPlaceholderText("选择脚本或文件")
     panel.edit_script.editingFinished.connect(panel._auto_detect_type_from_script)
-    script_layout.addWidget(panel.edit_script, stretch=1)
+    script.addWidget(panel.edit_script, 1)
     panel.btn_browse = QPushButton("浏览")
-    panel.btn_browse.setFixedSize(56, 30)
     panel.btn_browse.setAccessibleName("浏览脚本或文件")
-    panel.btn_browse.setToolTip("浏览并选择脚本或文件")
     panel.btn_browse.clicked.connect(panel._browse_script)
-    script_layout.addWidget(panel.btn_browse)
-    basic_layout.addWidget(panel.script_row)
+    script.addWidget(panel.btn_browse)
+    grid.addWidget(panel.script_label, 4, 0)
+    grid.addWidget(panel.script_row, 4, 1)
 
-    # Row 2: 上游依赖 + 检查点
-    dep_row = QWidget()
-    dep_row_layout = QHBoxLayout(dep_row)
-    dep_row_layout.setContentsMargins(0, 0, 0, 0)
-    dep_row_layout.setSpacing(8)
-
-    dep_line = QWidget()
-    dep_line_layout = QHBoxLayout(dep_line)
-    dep_line_layout.setContentsMargins(0, 0, 0, 0)
-    dep_line_layout.setSpacing(8)
-    dep_label = QLabel("依赖")
-    dep_label.setFixedWidth(56)
-    dep_line_layout.addWidget(dep_label)
-    panel.btn_dep_quick = QPushButton("(无) ▾")  # U-P2-4: 加 ▾ 表明这是下拉
-    panel.btn_dep_quick.setObjectName("inputLike")
-    panel.btn_dep_quick.setFixedHeight(30)
-    panel.btn_dep_quick.setMinimumWidth(0)
-    panel.btn_dep_quick.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+    grid.addWidget(QLabel("依赖"), 5, 0)
+    dependency = QHBoxLayout()
+    dependency.setSpacing(12)
+    panel.btn_dep_quick = QPushButton("未设置")
     panel.btn_dep_quick.setAccessibleName("上游依赖快速设置")
-    panel.btn_dep_quick.setToolTip("点击快速设置上游依赖：无 / 依赖上一步 / 自定义")
+    panel.btn_dep_quick.setObjectName("InspectorDependency")
     panel.btn_dep_quick.clicked.connect(panel._show_dep_quick_menu)
-    dep_line_layout.addWidget(panel.btn_dep_quick, stretch=1)
-
-    panel.dep_inline_hint = QLabel("")
-    panel.dep_inline_hint.setVisible(False)
-    panel.dep_inline_hint.setStyleSheet(f"color:{COLORS['warning']}; font-size:11px;")
-    dep_line_layout.addWidget(panel.dep_inline_hint)
-    dep_row_layout.addWidget(dep_line, stretch=1)
-
-    gate_line = QWidget()
-    gate_line_layout = QHBoxLayout(gate_line)
-    gate_line_layout.setContentsMargins(0, 0, 0, 0)
-    gate_line_layout.setSpacing(6)
+    dependency.addWidget(panel.btn_dep_quick, 1)
     panel.check_gate = QCheckBox("检查点")
-    panel.check_gate.setToolTip("检查点是本阶段的闸门步骤：它会单独先执行，同阶段普通步骤会等待它完成。")
-    panel.check_gate.stateChanged.connect(panel._on_gate_state_changed)
-    gate_line_layout.addWidget(panel.check_gate)
-    dep_row_layout.addWidget(gate_line)
+    panel.check_gate.setToolTip("单独先执行，同阶段普通步骤等待检查点完成。")
+    dependency.addWidget(panel.check_gate)
+    grid.addLayout(dependency, 5, 1)
+    return grid
 
-    basic_layout.addWidget(dep_row)
 
-    basic_layout.addWidget(create_step_run_controls(
-        panel, ui=sys.modules[__name__],
-    ))
-
-    # Save row（按 Pencil：右对齐，单按钮）
-    save_row = QWidget()
-    save_row_layout = QHBoxLayout(save_row)
-    save_row_layout.setContentsMargins(0, 0, 0, 0)
-    save_row_layout.setSpacing(8)
-    save_row_layout.addStretch()
-    panel.btn_delete = QPushButton("删除步骤")
-    panel.btn_delete.setFixedSize(84, 30)
-    panel.btn_delete.setAccessibleName("删除当前步骤")
-    panel.btn_delete.setToolTip("删除当前步骤")
-    panel.btn_delete.setStyleSheet(get_danger_button_stylesheet(getattr(panel, "_dark", False), radius=10, padding="0px 14px"))
-    panel.btn_delete.clicked.connect(panel._request_delete_step)
-    save_row_layout.addWidget(panel.btn_delete)
-    panel.btn_save = QPushButton("保存")
-    panel.btn_save.setObjectName("primaryRect")
-    panel.btn_save.setFixedSize(66, 30)
-    panel.btn_save.setAccessibleName("保存步骤")
-    panel.btn_save.setToolTip("保存当前步骤配置")
-    panel.btn_save.clicked.connect(panel.save_step)
-    save_row_layout.addWidget(panel.btn_save)
-    basic_layout.addWidget(save_row)
-
-    group_layout.addWidget(basic_widget)
-
-    # ── 依赖摘要（可理解 + 可定位，不改变依赖配置本身） ──
-    # 任务10：mini DAG 可视化（120px 高，展示上下游）
-    panel.mini_dag = MiniDagWidget(panel._dark, parent=panel)
-    panel.mini_dag.step_activated.connect(panel.navigate_to_step)
-    group_layout.addWidget(panel.mini_dag)
-
-    dep_section = create_dependency_summary_section(COLORS, panel._emit_navigate_from_item)
-    panel.dep_summary = dep_section.section
-    panel.dep_warning = dep_section.warning
-    panel.list_depends_on = dep_section.depends_on_list
-    panel.list_dependents = dep_section.dependents_list
-    panel._dep_lists = dep_section.lists_container
-    panel._dep_summary_hint = dep_section.hint
-    group_layout.addWidget(panel.dep_summary)
-
-    # ── 高级设置（默认折叠） ──
-    advanced_section = create_advanced_settings_section(
-        COLORS,
-        panel._browse_cwd,
-        panel._refresh_target_options,
-        panel._refresh_dep_quick_text,
+def _bind_advanced_settings(panel):
+    settings = create_advanced_settings_section(
+        panel._browse_cwd, panel._refresh_target_options, panel._refresh_dep_quick_text,
         panel._refresh_dependency_preview,
     )
-    panel.advanced = advanced_section.section
-    panel.cwd_row = advanced_section.cwd_row
-    panel.label_cwd = advanced_section.cwd_label
-    panel.edit_cwd = advanced_section.cwd_edit
-    panel.btn_browse_cwd = advanced_section.browse_cwd_button
-    panel.sub_workflow_filter_widget = advanced_section.sub_workflow_filter
-    panel.edit_target_search = advanced_section.target_search_edit
-    panel.combo_target_scope = advanced_section.target_scope_combo
-    panel.edit_args = advanced_section.args_edit
-    panel.edit_saved_run_args = advanced_section.saved_run_args_edit
-    # ROI-2: 步骤显式输出声明（分号分隔），监听冲突检测优先使用声明
-    panel.edit_output_paths = advanced_section.output_paths_edit
-    panel.edit_theme = advanced_section.theme_edit
-    panel.edit_timeout = advanced_section.timeout_spin
-    # M9: 编辑器保存时 0 会落库为 NULL，执行器按类型应用默认超时；提示文案与执行器语义保持一致
-    panel.edit_timeout.setToolTip("留空使用默认超时：Python 7200s / Excel 300s / Power BI 600s / 子工作流 3600s")
-    panel.edit_timeout.setSpecialValueText("默认")
-    panel.edit_retry = advanced_section.retry_spin
-    panel.check_skip_on_success = advanced_section.skip_on_success_check
-    panel.dep_list = advanced_section.dependency_list
-    group_layout.addWidget(panel.advanced)
+    panel.advanced = settings.section
+    panel.cwd_row = settings.cwd_row
+    panel.label_cwd = settings.cwd_label
+    panel.edit_cwd = settings.cwd_edit
+    panel.btn_browse_cwd = settings.browse_cwd_button
+    panel.sub_workflow_filter_widget = settings.sub_workflow_filter
+    panel.edit_target_search = settings.target_search_edit
+    panel.combo_target_scope = settings.target_scope_combo
+    panel.edit_args = settings.args_edit
+    panel.edit_saved_run_args = settings.saved_run_args_edit
+    panel.edit_output_paths = settings.output_paths_edit
+    panel.edit_theme = settings.theme_edit
+    panel.edit_timeout = settings.timeout_spin
+    panel.edit_retry = settings.retry_spin
+    panel.check_skip_on_success = settings.skip_on_success_check
+    panel.dep_list = settings.dependency_list
+    panel.advanced.collapsed_changed.connect(panel._reveal_dependency_picker)
 
-    layout.addWidget(panel.section, alignment=Qt.AlignTop)
+
+def _edit_actions(panel) -> QWidget:
+    actions = QWidget()
+    layout = QHBoxLayout(actions)
+    layout.setContentsMargins(0, 4, 0, 0)
+    panel.btn_delete = QPushButton("删除步骤")
+    panel.btn_delete.setObjectName("InspectorDelete")
+    panel.btn_delete.clicked.connect(panel._request_delete_step)
+    layout.addWidget(panel.btn_delete)
     layout.addStretch(1)
+    panel.btn_save = QPushButton("保存更改")
+    panel.btn_save.setObjectName("InspectorSave")
+    panel.btn_save.setMinimumWidth(108)
+    panel.btn_save.clicked.connect(panel.save_step)
+    layout.addWidget(panel.btn_save)
+    return actions
+
+
+def apply_theme(panel, dark: bool):
+    c = get_colors(dark)
+    pixmap = icon("workflow", c["primary"]).pixmap(34, 34)
+    panel.empty_icon.setPixmap(pixmap)
+    panel.empty_icon.setVisible(not pixmap.isNull())
+    for button, key, color in (
+        (panel.btn_empty_new_step, "action.add", "text_inverse"),
+        (panel.btn_run_only_step, "run.start", "text_inverse"),
+        (panel.btn_run_from_step, "run.from", "text_secondary"),
+        (panel.btn_delete, "action.delete", "danger_aa"),
+        (panel.btn_save, "action.save", "primary_aa"),
+        (panel.btn_dep_quick, "run.more", "text_secondary"),
+    ):
+        button.setIcon(icon(key, c[color]))
+        button.setIconSize(QSize(14, 14))
+    panel.setStyleSheet(f"""
+        QWidget#StepInspector {{ background: {c['surface_card']}; }}
+        QLabel, QCheckBox:disabled {{ color: {c['text_secondary']}; font-size: 13px; }}
+        QLabel#InspectorPrompt {{ color: {c['text_primary']}; font-size: 15px; font-weight: 600; }}
+        QLabel#InspectorWarning {{ color: {c['warning_aa']}; }}
+        QLineEdit, QComboBox, QSpinBox, QPushButton {{ min-height: 30px; border-radius: 6px;
+            padding: 0 8px; font-size: 13px; }}
+        QPushButton#InspectorPrimary, QPushButton#InspectorRunFrom {{ min-height: 34px; }}
+        QComboBox:disabled, QLineEdit:read-only, QSpinBox:read-only, QPushButton#InspectorDependency:disabled {{
+            color: {c['text_primary']}; background: {c['surface_primary']}; border: 1px solid {c['border_subtle']}; }}
+        QPushButton#InspectorDependency {{ text-align: left; }}
+        QPushButton#InspectorPrimary {{ color: {c['text_inverse']}; background: {c['primary']}; font-weight: 600; }}
+        QPushButton#InspectorPrimary:hover {{ background: {c['primary_hover']}; }}
+        QPushButton#InspectorPrimary:pressed {{ background: {c['primary_pressed']}; }}
+        QPushButton#InspectorSave {{ color: {c['primary_aa']}; background: {c['selected_bg']}; font-weight: 600; }}
+        QPushButton#InspectorSave:hover {{ border: 1px solid {c['primary']}; }}
+        QPushButton#InspectorDelete {{ color: {c['danger_aa']}; background: transparent; }}
+        QPushButton#InspectorDelete:hover {{ background: {c['hover']}; }}
+        QPushButton#InspectorPrimary:disabled, QPushButton#InspectorRunFrom:disabled,
+        QPushButton#InspectorDelete:disabled, QPushButton#InspectorSave:disabled {{
+            background: {c['surface_primary']}; color: {c['text_tertiary']}; }}
+        QFrame#InspectorSection {{ background: transparent; border: none;
+            border-top: 1px solid {c['border_subtle']}; border-radius: 0; }}
+        QLabel#InspectorSectionTitle {{ color: {c['text_primary']}; font-weight: 600; }}
+        QListWidget#InspectorPicker {{ color: {c['text_primary']}; background: {c['surface_card']};
+            border: 1px solid {c['border']}; border-radius: 6px; }}
+        QListWidget#InspectorPicker::item {{ padding: 4px; }}
+    """)

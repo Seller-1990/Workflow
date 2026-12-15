@@ -157,6 +157,9 @@ def test_snapshot_types_remain_reexported_from_risk_facade():
     ("field", "raw_value", "accessor", "warning"),
     [
         ("args", "{broken", "get_args", "步骤参数 JSON 解析失败"),
+        ("args", '"--year"', "get_args", "步骤参数不是 JSON 数组"),
+        ("args", '{"flag": true}', "get_args", "步骤参数不是 JSON 数组"),
+        ("args", "null", "get_args", "步骤参数不是 JSON 数组"),
         ("saved_run_args", "{broken", "get_saved_run_args", "步骤已保存运行参数 JSON 解析失败"),
         ("saved_run_args", '["ok", 1]', "get_saved_run_args", "步骤已保存运行参数不是字符串数组"),
     ],

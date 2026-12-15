@@ -15,19 +15,12 @@ from ui.theme import COLORS, get_colors
 
 
 class RunControlPanel(QWidget):
-    """运行控制面板
-    
-    五种运行模式：
-    1. 全流程运行
-    2. 从指定步骤开始
-    3. 只运行指定步骤
-    4. 从指定阶段开始
-    5. 重试失败步骤
-    """
+    """运行控制面板。"""
     
     # 信号
     run_requested = Signal(str, object)  # mode, param
     dry_run_clicked = Signal()  # 预演模式
+    selection_changed = Signal(bool)
     run_stage_requested = Signal(str)   # stage_uid
     
     def __init__(self, parent=None):
@@ -36,6 +29,7 @@ class RunControlPanel(QWidget):
         self._selected_step_id = None
         self._selected_stage_uid = None
         self._is_running = False
+        self.has_run_target = True
         self._setup_ui()
     
     def _setup_ui(self):
@@ -67,7 +61,7 @@ class RunControlPanel(QWidget):
         """设置运行状态（用于避免重复触发运行）"""
         self._is_running = bool(running)
         # 运行中禁止再次触发运行/预演，避免用户误操作产生「已有工作流正在运行」的错误日志
-        can_run = not self._is_running
+        can_run = not self._is_running and self.has_run_target
         self.btn_run_all.setEnabled(can_run)
         # 更新选中步骤相关按钮
         has_step = self._selected_step_id is not None
@@ -89,13 +83,8 @@ class RunControlPanel(QWidget):
             self.lbl_selected.setText(f"已选中步骤 ID: {step_id}{stage_info}")
         else:
             self.lbl_selected.setText("未选中步骤")
-        # 更新按钮状态
-        has_step = step_id is not None
-        has_stage = stage_uid is not None
-        self.btn_run_from.setEnabled(has_step and not self._is_running)
-        self.btn_run_only.setEnabled(has_step and not self._is_running)
-        self.btn_run_stage.setEnabled(has_stage and not self._is_running)
-        self.btn_run_from_stage.setEnabled(has_stage and not self._is_running)
+        self.set_running(self._is_running)
+        self.selection_changed.emit(step_id is not None)
 
     def _run(self, mode: str, param=None):
         """统一运行入口（P2 精简：收敛原 _run_all/_run_from/_run_only/_run_stage/

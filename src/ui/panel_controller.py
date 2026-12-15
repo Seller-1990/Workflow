@@ -11,7 +11,6 @@ from ui import run_splitter_controller
 from ui.panel_layout import (
     border_button_x,
     expanded_splitter_sizes,
-    panel_toggle_text,
     run_splitter_sizes,
     visible_run_splitter_sizes,
 )
@@ -92,13 +91,12 @@ def toggle_left_panel(window, silent: bool = False):
     Args:
         silent: 静默模式（启动时恢复状态用），不触发持久化保存
     """
-    if window.left_panel.isVisible():
+    if not window.left_panel.isHidden():
         window._left_last_size = window.left_panel.width()
         window.left_panel.setVisible(False)
-        window.btn_toggle_left.setText(panel_toggle_text("left", visible=False))
     else:
         window.left_panel.setVisible(True)
-        window.left_panel.setMinimumWidth(200)
+        window.left_panel.setMinimumWidth(204)
         sizes = expanded_splitter_sizes(
             window.main_splitter.sizes(),
             panel_index=0,
@@ -107,7 +105,7 @@ def toggle_left_panel(window, silent: bool = False):
         )
         if sizes:
             window.main_splitter.setSizes(sizes)
-        window.btn_toggle_left.setText(panel_toggle_text("left", visible=True))
+    window._refresh_border_fold_buttons()
     window._update_border_widget_positions()
     QTimer.singleShot(0, window._update_border_widget_positions)
     QTimer.singleShot(50, window._update_border_widget_positions)
@@ -126,10 +124,9 @@ def toggle_right_panel(window, silent: bool = False):
     Args:
         silent: 静默模式（启动时恢复状态用），不触发持久化保存
     """
-    if window.right_panel.isVisible():
+    if not window.right_panel.isHidden():
         window._right_last_size = window.right_panel.width()
         window.right_panel.setVisible(False)
-        window.btn_toggle_right.setText(panel_toggle_text("right", visible=False))
     else:
         window.right_panel.setVisible(True)
         window.right_panel.setMinimumWidth(320)
@@ -141,7 +138,7 @@ def toggle_right_panel(window, silent: bool = False):
         )
         if sizes:
             window.main_splitter.setSizes(sizes)
-        window.btn_toggle_right.setText(panel_toggle_text("right", visible=True))
+    window._refresh_border_fold_buttons()
     window._update_border_widget_positions()
     QTimer.singleShot(0, window._update_border_widget_positions)
     QTimer.singleShot(50, window._update_border_widget_positions)

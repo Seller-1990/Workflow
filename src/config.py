@@ -57,7 +57,7 @@ DATABASE_PATH = DATA_DIR / "workflows.db"
 
 # 应用信息
 APP_NAME = "工作流管理"
-APP_VERSION = "7.0.2"
+APP_VERSION = "8.0.0"
 
 # 步骤类型
 class StepType:

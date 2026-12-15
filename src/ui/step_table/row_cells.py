@@ -7,18 +7,19 @@ import logging
 from typing import Callable
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
     QSizePolicy,
-    QStyle,
     QTableWidgetItem,
     QToolButton,
     QWidget,
 )
 
 from config import StepType
+from ui.icons import icon
+from ui.text_utils import plain_text_tooltip
 from ui.theme import get_colors, get_type_tokens
 
 logger = logging.getLogger(__name__)
@@ -32,7 +33,7 @@ def create_order_item(step, stages: list[dict], stage_idx: int, within_idx: int,
     item = QTableWidgetItem(order_text)
     item.setData(Qt.UserRole, step.id)
     item.setTextAlignment(Qt.AlignCenter)
-    stage_name = stage_name_for_step(step, stages)
+    stage_name = stage_name_for_step(step, stages, stage_idx)
     batch_tip = f"执行批次 B{int(batch_idx) + 1}" if batch_idx is not None else "执行批次未知"
     item.setToolTip(f"执行阶段 S{stage_idx + 1} {stage_name}\n{batch_tip}")
     return item
@@ -40,6 +41,7 @@ def create_order_item(step, stages: list[dict], stage_idx: int, within_idx: int,
 
 def create_type_item(step_type: str, dark: bool) -> QTableWidgetItem:
     item = QTableWidgetItem(StepType.display_name(step_type))
+    item.setToolTip(item.text())
     token = get_type_tokens(dark).get(step_type)
     if token:
         item.setBackground(QColor(token["bg"]))
@@ -53,7 +55,7 @@ def create_script_item(step, workflow_map) -> QTableWidgetItem:
     if step.step_type == "sub_workflow" and workflow_map:
         script_text = workflow_map.get(step.script_path, step.script_path or "")
     item = QTableWidgetItem(script_text)
-    item.setToolTip(script_text)
+    item.setToolTip(plain_text_tooltip(script_text))
     return item
 
 
@@ -86,7 +88,6 @@ def create_gate_widget(step, enabled: bool, on_state_changed: Callable[[int], No
 
 
 def create_delete_action_widget(
-    style: QStyle,
     dark: bool,
     enabled: bool,
     on_delete: Callable,
@@ -102,12 +103,8 @@ def create_delete_action_widget(
     button.setAutoRaise(True)
     button.setText("")
     button.setFixedSize(32, 32)
-    button.setIconSize(QSize(16, 16))
-    icon = style.standardIcon(
-        getattr(QStyle.StandardPixmap, "SP_TrashIcon", QStyle.StandardPixmap.SP_DialogCloseButton)
-    )
-    button.setIcon(icon)
-    _apply_danger_palette(button, dark)
+    button.setIconSize(QSize(14, 14))
+    button.setIcon(icon("action.delete", get_colors(dark)["danger_aa"]))
     button.setToolTip("删除步骤" if enabled else "删除步骤（需要先开启编辑）")
     button.setAccessibleName("删除步骤")
     button.setEnabled(enabled)
@@ -141,17 +138,8 @@ def dependency_display_lines(step, uid_display_map: dict) -> tuple[list[str], li
     return displays, tool_lines
 
 
-def stage_name_for_step(step, stages: list[dict]) -> str:
+def stage_name_for_step(step, stages: list[dict], index: int = -1) -> str:
     stage_uid = getattr(step, "stage_uid", None)
-    for stage in stages or []:
-        if stage.get("uid") == stage_uid:
-            return stage.get("name", "")
-    return ""
-
-
-def _apply_danger_palette(button: QToolButton, dark: bool) -> None:
-    danger_color = get_colors(dark)["danger"]
-    palette = button.palette()
-    palette.setColor(QPalette.ButtonText, QColor(danger_color))
-    palette.setColor(QPalette.Text, QColor(danger_color))
-    button.setPalette(palette)
+    if stages and 0 <= index < len(stages) and stages[index].get("uid") in (stage_uid, ""):
+        return stages[index].get("name", "")
+    return next((s.get("name", "") for s in stages or () if s.get("uid") == stage_uid), "")

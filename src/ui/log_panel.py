@@ -5,15 +5,14 @@ from collections import deque
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QTextEdit, QPushButton,
-    QHBoxLayout,
     QSizePolicy, QLineEdit, QToolButton, QMenu, QCheckBox,
     QWidgetAction, QFileDialog,
 )
-from PySide6.QtCore import Slot, QTimer, Qt
-from PySide6.QtGui import QTextCursor, QFont, QAction
+from PySide6.QtCore import Slot, QTimer
+from PySide6.QtGui import QTextCursor
 
 from ui.collapsible_section import CollapsibleSection
-from ui.theme import COLORS, get_colors, get_log_level_colors, get_menu_stylesheet, get_status_tokens
+from ui.theme import get_colors, get_log_level_colors, get_menu_stylesheet, get_status_tokens
 from constants import MAX_LOG_LINES as _MAX_LOG_LINES
 
 
@@ -58,7 +57,7 @@ class LogPanel(QWidget):
 
         # U-P2-8: header 工具条 —— 级别多选 + 搜索 + 导出 + 清空
         self.btn_level = QToolButton()
-        self.btn_level.setText("级别 ▾")
+        self.btn_level.setText("级别")
         self.btn_level.setObjectName("headerLink")
         self.btn_level.setPopupMode(QToolButton.InstantPopup)
         self.btn_level.setFixedHeight(22)
@@ -78,10 +77,12 @@ class LogPanel(QWidget):
         self.section.header_actions_layout.addWidget(self.btn_level)
 
         self.edit_search = QLineEdit()
-        self.edit_search.setPlaceholderText("搜索…")
+        self.edit_search.setPlaceholderText("搜索日志")
+        self.edit_search.setAccessibleName("搜索日志")
         self.edit_search.setClearButtonEnabled(True)
-        self.edit_search.setFixedHeight(22)
-        self.edit_search.setMaximumWidth(200)
+        self.edit_search.setStyleSheet("QLineEdit { min-height: 24px; padding: 0 8px; }")
+        self.edit_search.setFixedHeight(28)
+        self.edit_search.setMaximumWidth(165)
         self.edit_search.textChanged.connect(self._on_search_text_changed)
         self.section.header_actions_layout.addWidget(self.edit_search)
 
@@ -113,16 +114,8 @@ class LogPanel(QWidget):
         self.log_text = QTextEdit()
         self.log_text.setReadOnly(True)
         self.log_text.setAccessibleName("实时日志")
-        self.log_text.setFont(QFont("Consolas", 9))
-        self.log_text.setStyleSheet(f"""
-            QTextEdit {{
-                background-color: {COLORS['background']};
-                color: {COLORS['text_primary']};
-                border: none;
-                border-radius: 12px;
-                padding: 12px;
-            }}
-        """)
+        self.log_text.setPlaceholderText("暂无日志")
+        self.log_text.setStyleSheet(self._log_text_style())
         group_layout.addWidget(self.log_text, stretch=1)
 
         layout.addWidget(self.section, stretch=1)
@@ -184,6 +177,9 @@ class LogPanel(QWidget):
             return
         pending = self._pending_html
         self._pending_html = []
+        scroll = self.log_text.verticalScrollBar()
+        previous = scroll.value()
+        follow = previous >= scroll.maximum() - 1
         for html in pending:
             self.log_text.append(html)
         # 行数裁剪
@@ -198,49 +194,32 @@ class LogPanel(QWidget):
             cursor.removeSelectedText()
             # cursor.deleteChar() 已移除：removeSelectedText 已删除选中块，
             # 额外 deleteChar 会多删一行有效日志
-        # 滚动到底部
-        cursor = self.log_text.textCursor()
-        cursor.movePosition(QTextCursor.End)
-        self.log_text.setTextCursor(cursor)
+        scroll.setValue(scroll.maximum() if follow else previous)
 
     def refresh_theme(self, dark: bool):
         self._dark = dark
-        colors = get_colors(dark)
         self.section.refresh_theme(dark)
         self._level_menu.setStyleSheet(get_menu_stylesheet(dark))
-        self.log_text.setStyleSheet(f"""
-            QTextEdit {{
-                background-color: {colors['background']};
-                color: {colors['text_primary']};
-                border: none;
-                border-radius: 12px;
-                padding: 12px;
-            }}
-        """)
+        self.log_text.setStyleSheet(self._log_text_style(self._compact_mode))
         if self._entries:
             self._rerender()
     
     def _on_compact_toggled(self, checked: bool):
         """任务12：紧凑模式切换——调整字体大小和行间距"""
         self._compact_mode = checked
-        if checked:
-            self.log_text.setFont(QFont("Consolas", 8))
-            self.log_text.setStyleSheet(self._log_text_style(compact=True))
-        else:
-            self.log_text.setFont(QFont("Consolas", 9))
-            self.log_text.setStyleSheet(self._log_text_style(compact=False))
+        self.log_text.setStyleSheet(self._log_text_style(checked))
 
     def _log_text_style(self, compact: bool = False) -> str:
         """任务12：日志文本框样式（紧凑/标准）"""
         colors = get_colors(self._dark)
-        line_height = "16px" if compact else "20px"
         return f"""
             QTextEdit {{
-                background: {colors['background']};
+                background: {colors['surface_primary']};
                 color: {colors['text_primary']};
                 border: none;
-                border-radius: 8px;
-                padding: 8px;
+                border-radius: 6px;
+                padding: {6 if compact else 12}px;
+                font-size: {12 if compact else 14}px;
                 font-family: Consolas, 'Courier New', monospace;
             }}
             QScrollBar:vertical {{
@@ -257,6 +236,7 @@ class LogPanel(QWidget):
             self._flush_timer.stop()
         self._entries.clear()
         self.log_text.clear()
+        self.log_text.setPlaceholderText("暂无日志")
 
     # ── U-P2-8: 过滤 / 搜索 / 导出 ──
     def _entry_passes_filter(self, entry: dict) -> bool:
@@ -277,6 +257,7 @@ class LogPanel(QWidget):
                 cb.blockSignals(False)
         if active != self._level_filter:
             self._level_filter = active
+            self.btn_level.setText("级别" if len(active) == len(_LEVELS) else f"级别 ({len(active)})")
             self._rerender()
 
     def _on_search_text_changed(self, text: str):
@@ -290,6 +271,7 @@ class LogPanel(QWidget):
         if self._flush_timer.isActive():
             self._flush_timer.stop()
         self.log_text.clear()
+        self.log_text.setPlaceholderText("没有匹配的日志" if self._entries else "暂无日志")
         for entry in self._entries:
             if self._entry_passes_filter(entry):
                 self.log_text.append(self._render_entry_html(entry))

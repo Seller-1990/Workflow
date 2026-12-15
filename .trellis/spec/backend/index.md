@@ -9,6 +9,7 @@ Backend, database, engine/executor, and their UI/CLI boundary contracts.
 | Imported script/cwd policy and legacy consent compatibility | [Path execution without redundant consent](./scoped-path-confirmation.md) |
 | Visible desktop interval action and its run lock | [Visible range run](./visible-range-run.md) |
 | Run-start signal or initial selected-step progress | [Workflow-start progress](./workflow-start-progress.md) |
+| Moving selected steps or migrating an entire stage | [Atomic step moves](./atomic-step-moves.md) |
 | Run initialization or target-specific force-stop | [Startup-stop ownership](./startup-stop-ownership.md) |
 | Python/BAT pipe readers, log closure, or incomplete-output diagnostics | [Executor output ownership](./executor-output-ownership.md) |
 | Existing lifecycle, cancellation, run-state, or release contracts | [Legacy quality guidelines](./quality-guidelines.md) |

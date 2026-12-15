@@ -17,12 +17,15 @@ from PySide6.QtWidgets import (
     QStackedWidget, QAbstractButton
 )
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QAction, QIcon, QKeySequence
+from PySide6.QtGui import QAction, QIcon, QKeySequence, QShortcut
 
 from config import APP_NAME, APP_VERSION, ICON_PATH
 from ui import panel_controller
 from ui.run_page_build import build_run_tab
-from ui.text_utils import plain_text_tooltip
+from ui.workspace_controls import (
+    WorkspaceTitle, create_run_menu, focus_workflow_search, refresh_edit_actions,
+    refresh_workflow_name, refresh_workspace_icons,
+)
 from ui.theme import (
     get_colors,
     get_stylesheet,
@@ -74,8 +77,8 @@ def setup_ui(window):
     window.center_container = QFrame()
     window.center_container.setObjectName("CenterPanel")
     center_layout = QVBoxLayout(window.center_container)
-    center_layout.setContentsMargins(22, 20, 22, 22)
-    center_layout.setSpacing(16)
+    center_layout.setContentsMargins(18, 16, 18, 14)
+    center_layout.setSpacing(10)
     window.center_container.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
     center_layout.addWidget(create_command_bar(window))
@@ -88,6 +91,7 @@ def setup_ui(window):
     window.mode_tabs = QTabWidget()
     window.mode_tabs.setObjectName("ModeTabs")
     window.mode_tabs.setDocumentMode(True)
+    window.mode_tabs.tabBar().setDrawBase(False)
 
     add_plan_tab(window)
 
@@ -99,10 +103,8 @@ def setup_ui(window):
 
     window.main_splitter.addWidget(create_right_panel(window))
 
-    window.main_splitter.setSizes([280, 840, 340])
-
-    window._left_last_size = 280
-    window._right_last_size = 340
+    window._left_last_size = 242
+    window._right_last_size = 354
     setup_border_fold_buttons(window)
     window._run_splitter_user_adjusted = False
     window._apply_run_splitter_profile("idle", force=True)
@@ -140,25 +142,26 @@ def setup_ui(window):
 def create_left_panel(window) -> QFrame:
     window.left_panel = QFrame()
     window.left_panel.setObjectName("LeftPanel")
-    window.left_panel.setMinimumWidth(240)
+    window.left_panel.setMinimumWidth(204)
     window.left_panel.setMaximumWidth(320)
     left_layout = QVBoxLayout(window.left_panel)
-    left_layout.setContentsMargins(14, 18, 14, 14)
-    left_layout.setSpacing(14)
+    left_layout.setContentsMargins(14, 16, 14, 12)
+    left_layout.setSpacing(6)
     left_layout.addWidget(create_brand_row(window))
 
     window.workflow_list = WorkflowListPanel()
     left_layout.addWidget(window.workflow_list, stretch=1)
 
-    asset_label = QLabel("资产")
+    asset_label = QLabel("工具")
     asset_label.setObjectName("SidebarLabel")
     left_layout.addWidget(asset_label)
     window.btn_asset_import = create_sidebar_button(window, "导入 JSON", "导入工作流 JSON", "导入 JSON", "sidebar.import")
     window.btn_asset_export = create_sidebar_button(window, "导出 JSON", "导出当前工作流为 JSON", "导出 JSON", "sidebar.export")
-    window.btn_asset_webhook = create_sidebar_button(window, "Webhook", "配置运行通知 Webhook", "Webhook 管理", "sidebar.webhook")
+    window.btn_asset_webhook = create_sidebar_button(window, "通知管理", "配置运行通知 Webhook", "Webhook 管理", "sidebar.webhook")
     left_layout.addWidget(window.btn_asset_import)
     left_layout.addWidget(window.btn_asset_export)
     left_layout.addWidget(window.btn_asset_webhook)
+    left_layout.addWidget(window.lbl_brand_developer)
 
     window.run_control = RunControlPanel()
     window.run_control.setVisible(False)
@@ -170,12 +173,12 @@ def create_brand_row(window) -> QWidget:
     brand_row = QWidget()
     brand_layout = QHBoxLayout(brand_row)
     brand_layout.setContentsMargins(2, 0, 2, 0)
-    brand_layout.setSpacing(10)
+    brand_layout.setSpacing(7)
     window.lbl_brand_icon = QLabel()
     window.lbl_brand_icon.setObjectName("BrandMark")
-    window.lbl_brand_icon.setFixedSize(36, 36)
+    window.lbl_brand_icon.setFixedSize(32, 32)
     if ICON_PATH.exists():
-        pix = QIcon(str(ICON_PATH)).pixmap(36, 36)
+        pix = QIcon(str(ICON_PATH)).pixmap(32, 32)
         window.lbl_brand_icon.setPixmap(pix)
     brand_layout.addWidget(window.lbl_brand_icon)
 
@@ -190,8 +193,15 @@ def create_brand_row(window) -> QWidget:
     brand_text.addWidget(window.lbl_brand_subtitle)
     window.lbl_brand_developer = QLabel("开发者 宋俊涛")
     window.lbl_brand_developer.setObjectName("BrandDeveloper")
-    brand_text.addWidget(window.lbl_brand_developer)
+    window.lbl_brand_developer.setParent(brand_row)
     brand_layout.addLayout(brand_text, stretch=1)
+    window.btn_theme = QPushButton()
+    window.btn_theme.setObjectName("IconThemeButton")
+    window.btn_theme.setFixedSize(30, 30)
+    window.btn_theme.setToolTip("切换浅色或深色主题 (Ctrl+Shift+T)")
+    window.btn_theme.setAccessibleName("切换主题")
+    window.btn_theme.clicked.connect(lambda: window._toggle_dark_mode(not window._dark_mode))
+    brand_layout.addWidget(window.btn_theme)
     return brand_row
 
 
@@ -212,7 +222,7 @@ def create_edit_cluster(window) -> QWidget:
     cluster.setObjectName("EditCluster")
     layout = QHBoxLayout(cluster)
     layout.setContentsMargins(0, 0, 0, 0)
-    layout.setSpacing(8)
+    layout.setSpacing(6)
 
     lbl = QLabel("编辑")
     lbl.setObjectName("Eyebrow")
@@ -225,12 +235,9 @@ def create_edit_cluster(window) -> QWidget:
     window.check_edit_mode.setAccessibleName("编辑模式开关")
     layout.addWidget(window.check_edit_mode)
 
-    window.btn_save = QPushButton(" 保存")
-    window.btn_save.setObjectName("primarySmall")
-    window.btn_save.setFixedSize(84, 32)
-    # V9：图标化；图标色在 apply_theme 中统一刷新（on_primary）
-    from ui.icons import set_icon_button
-    set_icon_button(window.btn_save, "action.save")
+    window.btn_save = QPushButton()
+    window.btn_save.setObjectName("SaveAction")
+    window.btn_save.setFixedSize(32, 32)
     window.btn_save.clicked.connect(window._action_save)
     window.btn_save.setToolTip("保存当前工作流和步骤修改（Ctrl+S）")
     window.btn_save.setAccessibleName("保存")
@@ -243,23 +250,11 @@ def create_command_bar(window) -> QWidget:
     command_bar.setObjectName("CommandBar")
     command_layout = QHBoxLayout(command_bar)
     command_layout.setContentsMargins(0, 0, 0, 0)
-    command_layout.setSpacing(12)
+    command_layout.setSpacing(10)
     command_layout.addLayout(create_title_block(window), stretch=1)
     # 任务2：编辑模式开关上移到 command bar（运行按钮左侧）
     command_layout.addWidget(create_edit_cluster(window))
     command_layout.addWidget(create_run_cluster(window))
-    # 主题切换按钮（图标按钮，紧凑；Ctrl+Shift+T 快捷键仍通过 action_dark_mode 生效）
-    window.btn_theme = QPushButton()
-    window.btn_theme.setObjectName("IconThemeButton")
-    window.btn_theme.setFixedSize(32, 32)
-    window.btn_theme.setToolTip("切换浅色/暗色主题（Ctrl+Shift+T）")
-    window.btn_theme.setAccessibleName("切换主题")
-    # V9：图标化（替代 emoji 🌙/☀）
-    from ui.icons import set_icon_only_button
-    c = get_colors(window._dark_mode if hasattr(window, "_dark_mode") else False)
-    set_icon_only_button(window.btn_theme, "theme.dark" if (window._dark_mode if hasattr(window, "_dark_mode") else False) else "theme.light", color=c["text_secondary"])
-    window.btn_theme.clicked.connect(lambda: window._toggle_dark_mode(not window._dark_mode))
-    command_layout.addWidget(window.btn_theme)
     return command_bar
 
 
@@ -267,19 +262,18 @@ def create_title_block(window) -> QVBoxLayout:
     title_block = QVBoxLayout()
     title_block.setContentsMargins(0, 0, 0, 0)
     title_block.setSpacing(4)
-    window.lbl_workflow_eyebrow = QLabel("当前工作流")
-    window.lbl_workflow_eyebrow.setObjectName("Eyebrow")
-    title_block.addWidget(window.lbl_workflow_eyebrow)
-    window.lbl_workflow_title = QLabel("请选择工作流")
-    window.lbl_workflow_title.setObjectName("WorkflowTitle")
-    window.lbl_workflow_title.setTextFormat(Qt.PlainText)
-    window.lbl_workflow_title.setMinimumWidth(0)
-    window.lbl_workflow_title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-    window.lbl_workflow_title.setToolTip(plain_text_tooltip(window.lbl_workflow_title.text()))
+    window.lbl_workflow_title = WorkspaceTitle("请选择工作流", "WorkflowTitle")
     title_block.addWidget(window.lbl_workflow_title)
-    window.lbl_workflow_meta = QLabel("0 阶段 · 0 步 · 未运行")
-    window.lbl_workflow_meta.setObjectName("WorkflowMeta")
-    title_block.addWidget(window.lbl_workflow_meta)
+    meta = QHBoxLayout()
+    meta.setSpacing(8)
+    window.lbl_workflow_meta = WorkspaceTitle("0 阶段 · 0 步 · 未运行", "WorkflowMeta")
+    from ui.motion import BreathingChip
+    window.lbl_run_state = BreathingChip("● 就绪")
+    window.lbl_run_state.setObjectName("RunStateChip")
+    window.lbl_run_state.setToolTip("当前运行状态")
+    meta.addWidget(window.lbl_run_state)
+    meta.addWidget(window.lbl_workflow_meta, stretch=1)
+    title_block.addLayout(meta)
     return title_block
 
 
@@ -288,22 +282,16 @@ def create_run_cluster(window) -> QWidget:
     run_cluster.setObjectName("RunCluster")
     run_layout = QHBoxLayout(run_cluster)
     run_layout.setContentsMargins(0, 0, 0, 0)
-    run_layout.setSpacing(8)
-    # UI 精修 2026-10 #5：状态 chip 改用 BreathingChip（200ms 变色/文字淡入，运行中圆点呼吸）
-    from ui.motion import BreathingChip
-    window.lbl_run_state = BreathingChip("● 就绪")
-    window.lbl_run_state.setObjectName("RunStateChip")
-    window.lbl_run_state.setToolTip("当前运行状态")
-    run_layout.addWidget(window.lbl_run_state)
+    run_layout.setSpacing(0)
     window.btn_header_run = QPushButton(" 运行全流程")
     window.btn_header_run.setObjectName("PrimaryAction")
     window.btn_header_run.setToolTip("运行当前工作流的全流程（F5）")
     window.btn_header_run.setAccessibleName("运行全流程")
-    # V9：图标化（替代 Unicode ▶/■）；图标色在 apply_theme 中统一刷新（on_primary）
-    from ui.icons import set_icon_button
-    set_icon_button(window.btn_header_run, "run.start")
+    window.btn_header_run.setFixedSize(110, 34)
     window.btn_header_run.clicked.connect(window._on_header_run_clicked)
     run_layout.addWidget(window.btn_header_run)
+    window.btn_run_menu = create_run_menu(window)
+    run_layout.addWidget(window.btn_run_menu)
     return run_cluster
 
 
@@ -312,10 +300,12 @@ def set_header_run_button_state(window, state: str) -> None:
     if button is None:
         return
     chip = getattr(window, "lbl_run_state", None)
-    # V9.2：运行按钮淡色风格——图标色与文字色一致（深色，锐利清晰）
     from ui.icons import set_icon_button
-    from ui.theme import get_colors
     c = get_colors(getattr(window, "_dark_mode", False))
+    controls = getattr(window, "run_control", None)
+    ready = getattr(controls, "has_run_target", True)
+    if hasattr(window, "btn_run_menu"):
+        window.btn_run_menu.setEnabled(ready and state == "idle")
     if state == "running":
         button.setText(" 停止运行")
         set_icon_button(button, "run.stop", color=c["danger_aa"])
@@ -345,13 +335,13 @@ def set_header_run_button_state(window, state: str) -> None:
         button.setCursor(Qt.ArrowCursor)
     else:
         button.setText(" 运行全流程")
-        set_icon_button(button, "run.start", color=c["primary_aa"])
+        set_icon_button(button, "run.start", color=c["text_inverse"])
         button.setObjectName("PrimaryAction")
         button.setToolTip("运行当前工作流的全流程（F5）")
         button.setAccessibleName("运行全流程")
-        button.setEnabled(True)
+        button.setEnabled(ready)
         if chip:
-            chip.setText("● 就绪")
+            chip.setText("● 就绪" if ready else "● 待配置")
             chip.setProperty("state", "idle")
             _apply_chip_style(chip)
         _set_chip_breathing(chip, False)
@@ -378,9 +368,10 @@ def _set_chip_breathing(chip, on: bool) -> None:
 def add_plan_tab(window) -> None:
     plan_page = QWidget()
     plan_layout = QVBoxLayout(plan_page)
-    plan_layout.setContentsMargins(0, 0, 0, 0)
-    plan_layout.setSpacing(12)
-    plan_layout.addWidget(window._create_plan_switch())
+    plan_layout.setContentsMargins(0, 10, 0, 0)
+    switch = window._create_plan_switch()
+    window.mode_tabs.setCornerWidget(switch, Qt.TopRightCorner)
+    window.mode_tabs.currentChanged.connect(lambda index: switch.setVisible(index == 0))
     plan_layout.addWidget(create_plan_stack(window), stretch=1)
     window.center_scroll = window.workbench_board.scroll
     window.mode_tabs.addTab(plan_page, "编排")
@@ -390,7 +381,7 @@ def create_plan_switch(window) -> QWidget:
     plan_switch = QWidget()
     switch_layout = QHBoxLayout(plan_switch)
     switch_layout.setContentsMargins(0, 0, 0, 0)
-    switch_layout.setSpacing(8)
+    switch_layout.setSpacing(2)
     window.btn_view_board = QPushButton("阶段")
     window.btn_view_board.setObjectName("ViewSwitchActive")
     window.btn_view_board.setToolTip("阶段泳道编排视图")
@@ -405,7 +396,7 @@ def create_plan_switch(window) -> QWidget:
     ]
     switch_layout.addWidget(window.btn_view_board)
     switch_layout.addWidget(window.btn_view_table)
-    switch_layout.addStretch(1)
+    switch_layout.addSpacing(8)
     # 复用原按钮及运行锁，仅将入口移出隐藏的旧运行面板。
     switch_layout.addWidget(window.run_control.btn_run_range)
     return plan_switch
@@ -435,6 +426,7 @@ def add_config_tab(window) -> None:
     config_scroll.setWidgetResizable(True)
     config_scroll.setFrameShape(QFrame.NoFrame)
     config_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    config_scroll.setContentsMargins(0, 10, 0, 0)
     config_scroll.setWidget(window.workflow_config)
     window.mode_tabs.addTab(config_scroll, "配置")
 
@@ -445,7 +437,7 @@ def create_right_panel(window) -> QFrame:
     window.right_panel.setMinimumWidth(320)
     window.right_panel.setMaximumWidth(390)
     right_layout = QVBoxLayout(window.right_panel)
-    right_layout.setContentsMargins(14, 18, 14, 16)
+    right_layout.setContentsMargins(14, 16, 14, 12)
     right_layout.setSpacing(10)
     right_layout.addWidget(create_inspector_header(window))
 
@@ -469,16 +461,16 @@ def create_inspector_header(window) -> QWidget:
     inspector_title_box = QVBoxLayout()
     inspector_title_box.setContentsMargins(0, 0, 0, 0)
     inspector_title_box.setSpacing(4)
-    window.lbl_inspector_kind = QLabel("Inspector")
+    window.lbl_inspector_kind = QLabel("工作流概览")
     window.lbl_inspector_kind.setObjectName("Eyebrow")
     inspector_title_box.addWidget(window.lbl_inspector_kind)
-    window.lbl_inspector_title = QLabel("选择步骤或阶段")
-    window.lbl_inspector_title.setObjectName("InspectorTitle")
+    window.lbl_inspector_title = WorkspaceTitle("选择步骤或阶段", "InspectorTitle")
     inspector_title_box.addWidget(window.lbl_inspector_title)
     inspector_head_layout.addLayout(inspector_title_box, stretch=1)
     window.btn_inspector_copy = QToolButton()
     window.btn_inspector_copy.setObjectName("IconButton")
-    window.btn_inspector_copy.setText("⧉")
+    window.btn_inspector_copy.setFixedSize(32, 32)
+    window.btn_inspector_copy.setEnabled(False)
     window.btn_inspector_copy.setToolTip("复制当前步骤（在列表视图右键也可操作）")
     window.btn_inspector_copy.setAccessibleName("复制步骤")
     inspector_head_layout.addWidget(window.btn_inspector_copy)
@@ -491,7 +483,7 @@ def setup_border_fold_buttons(window):
     window.btn_toggle_left.setObjectName("BorderFoldBtn")
     window.btn_toggle_left.setAutoRaise(True)
     window.btn_toggle_left.setFixedSize(20, 40)
-    window.btn_toggle_left.setText("◀")
+    window.btn_toggle_left.setAccessibleName("折叠或展开工作流列表")
     window.btn_toggle_left.setToolTip("折叠/展开左侧面板")
     window.btn_toggle_left.clicked.connect(window._toggle_left_panel)
     window.btn_toggle_left.setCursor(Qt.PointingHandCursor)
@@ -501,7 +493,7 @@ def setup_border_fold_buttons(window):
     window.btn_toggle_right.setObjectName("BorderFoldBtn")
     window.btn_toggle_right.setAutoRaise(True)
     window.btn_toggle_right.setFixedSize(20, 40)
-    window.btn_toggle_right.setText("▶")
+    window.btn_toggle_right.setAccessibleName("折叠或展开步骤详情")
     window.btn_toggle_right.setToolTip("折叠/展开右侧面板")
     window.btn_toggle_right.clicked.connect(window._toggle_right_panel)
     window.btn_toggle_right.setCursor(Qt.PointingHandCursor)
@@ -528,10 +520,15 @@ def refresh_border_fold_buttons(window):
             border: 1px solid {C["primary"]};
         }}
     """
-    if hasattr(window, 'btn_toggle_left'):
-        window.btn_toggle_left.setStyleSheet(btn_style)
-    if hasattr(window, 'btn_toggle_right'):
-        window.btn_toggle_right.setStyleSheet(btn_style)
+    from ui.icons import icon
+    from PySide6.QtCore import QSize
+    for button, panel, side, opposite in (
+        (window.btn_toggle_left, window.left_panel, "left", "right"),
+        (window.btn_toggle_right, window.right_panel, "right", "left"),
+    ):
+        button.setStyleSheet(btn_style)
+        button.setIconSize(QSize(11, 11))
+        button.setIcon(icon("fold." + (opposite if panel.isHidden() else side)))
 
 
 def setup_toolbar(window):
@@ -565,14 +562,13 @@ def setup_toolbar(window):
     toolbar.addSeparator()
 
     window.action_dark_mode = QAction("切换主题", window)
-    # action_dark_mode 未被加入任何 toolbar/menu，仅靠快捷键 Ctrl+Shift+T 触发；
-    # setVisible(False) 与现有测试期望一致，不影响快捷键生效。
     window.action_dark_mode.setVisible(False)
     window.action_dark_mode.setEnabled(True)
     window.action_dark_mode.setCheckable(True)
     window.action_dark_mode.setChecked(window._dark_mode)
     window.action_dark_mode.toggled.connect(window._toggle_dark_mode)
-    window.action_dark_mode.setShortcut("Ctrl+Shift+T")
+    QShortcut(QKeySequence("Ctrl+Shift+T"), window, window.btn_theme.click)
+    QShortcut(QKeySequence("Ctrl+K"), window, lambda: focus_workflow_search(window))
 
     window.action_save_shortcut = QAction("保存", window)
     window.action_save_shortcut.setShortcut("Ctrl+S")
@@ -654,16 +650,7 @@ def apply_theme(window):
         btn = getattr(window, attr, None)
         if btn is not None:
             set_icon_button(btn, icon_key)
-    # V9.2：btn_save 仍是深色背景，图标用 on_primary 白色
-    on_primary = C["on_primary"]
-    if hasattr(window, "btn_save"):
-        set_icon_button(window.btn_save, "action.save", color=on_primary)
-    # V9.2：运行按钮改为淡色风格——图标色与文字色一致（深色，锐利清晰）
-    if hasattr(window, "btn_header_run"):
-        is_danger = window.btn_header_run.objectName() == "DangerAction"
-        icon_name = "run.stop" if is_danger else "run.start"
-        icon_color = C["danger_aa"] if is_danger else C["primary_aa"]
-        set_icon_button(window.btn_header_run, icon_name, color=icon_color)
+    refresh_workspace_icons(window, C)
     # V9：刷新全局进度条主题
     if hasattr(window, "global_progress"):
         window.global_progress.refresh_theme(window._dark_mode)
@@ -677,7 +664,7 @@ def apply_theme(window):
     from ui.main_window_theme import hover_colors_fn
     from ui.motion import install_hover_fade
     for btn in window.findChildren(QAbstractButton):
-        if btn.objectName() in ("SidebarNav", "ViewSwitch", "ViewSwitchActive", "IconButton", "PrimaryAction", "DangerAction"):
+        if btn.objectName() in ("SidebarNav", "ViewSwitch", "ViewSwitchActive", "IconButton", "DangerAction"):
             install_hover_fade(btn, hover_colors_fn(btn, tokens))
 
     window._refresh_border_fold_buttons()
@@ -768,8 +755,8 @@ def setup_statusbar(window):
     window._refresh_bg_running_label_theme()
     window._bg_running_label.mousePressEvent = window._on_bg_running_label_clicked
     window.statusbar.addPermanentWidget(window._bg_running_label)
-    window._shortcut_hint = QLabel("快捷键: Ctrl+S 保存 | F5 运行/停止 | Shift+F5 停止")
-    window._shortcut_hint.setToolTip("常用快捷键")
+    window._shortcut_hint = QLabel(f"Workflow  {APP_VERSION}")
+    window._shortcut_hint.setToolTip("Ctrl+K 搜索工作流\nCtrl+S 保存\nF5 运行或停止\nShift+F5 停止")
     window.statusbar.addPermanentWidget(window._shortcut_hint)
 
 
@@ -779,8 +766,10 @@ def connect_signals(window):
 
     window.workflow_list.workflow_selected.connect(window._on_workflow_selected)
     window.workflow_list.workflow_deleted.connect(window._on_workflow_deleted)
+    window.workflow_list.workflow_renamed.connect(lambda wid, name: refresh_workflow_name(window, wid, name))
 
     window.step_table.step_selected.connect(window._on_step_selected)
+    window.step_table.stage_selected.connect(window._on_stage_selected)
     window.step_table.step_deleted.connect(window._on_step_deleted)
     window.step_table.steps_changed.connect(window._on_steps_changed)
 
@@ -794,6 +783,8 @@ def connect_signals(window):
     window.step_editor.step_delete_requested.connect(window._on_step_delete_requested)
     window.step_editor.step_run_requested.connect(window._on_step_run_requested)
     window.step_editor.navigate_to_step.connect(window._on_dag_step_activated)
+    window.btn_inspector_copy.clicked.connect(window._on_shortcut_copy_step)
+    window.run_control.selection_changed.connect(lambda: refresh_edit_actions(window))
 
     window.workflow_config.workflow_updated.connect(window._on_workflow_updated)
 
@@ -811,6 +802,7 @@ def connect_signals(window):
 
     window.run_history.open_failures_requested.connect(window._open_failures_for_history)
     window.run_history.force_stop_requested.connect(window._on_force_stop_run)
+    window.run_history.latest_changed.connect(window.step_editor.refresh_last_run)
 
 
 # ═══ V9：UI 状态持久化辅助函数 ═══
@@ -825,7 +817,7 @@ def _restore_ui_state(window):
             load_panel_collapsed,
         )
         # splitter sizes
-        sizes = load_main_splitter_sizes([280, 840, 340])
+        sizes = load_main_splitter_sizes([242, 844, 354])
         if sum(sizes) > 0:
             window.main_splitter.setSizes(sizes)
         # 面板折叠（折叠状态恢复在 setup_border_fold_buttons 之后调用）

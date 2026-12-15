@@ -11,13 +11,14 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QSizePolicy,
-    QStyle,
     QTableWidget,
     QTableWidgetItem,
     QToolButton,
     QWidget,
 )
+
+from ui.icons import icon
+from ui.workspace_controls import WorkspaceTitle
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,6 @@ class StageHeaderActions:
 
 def render_stage_header_row(
     table: QTableWidget,
-    style: QStyle,
     state: StageHeaderState,
     actions: StageHeaderActions,
 ) -> None:
@@ -54,7 +54,7 @@ def render_stage_header_row(
     table.setSpan(state.row, 0, 1, state.column_count)
     table.setRowHeight(state.row, 40)
 
-    header_widget = _create_header_widget(style, state, actions)
+    header_widget = _create_header_widget(state, actions)
     item = QTableWidgetItem("")
     item.setFlags(Qt.ItemIsEnabled)
     table.setItem(state.row, 0, item)
@@ -68,7 +68,6 @@ def _clear_stage_row(table: QTableWidget, row: int, column_count: int) -> None:
 
 
 def _create_header_widget(
-    style: QStyle,
     state: StageHeaderState,
     actions: StageHeaderActions,
 ) -> QWidget:
@@ -85,8 +84,7 @@ def _create_header_widget(
     layout.addWidget(_create_accent())
     layout.addWidget(_create_collapse_button(state, actions))
     layout.addWidget(_create_title_label(state), stretch=1)
-    layout.addStretch()
-    layout.addWidget(_create_actions_pill(style, state, actions))
+    layout.addWidget(_create_actions_pill(state, actions))
     return header_widget
 
 
@@ -102,7 +100,8 @@ def _create_collapse_button(state: StageHeaderState, actions: StageHeaderActions
     button = QToolButton()
     button.setObjectName("stagePillBtn")
     button.setAutoRaise(True)
-    button.setText("▶" if state.is_collapsed else "▼")
+    button.setIcon(icon("fold.right" if state.is_collapsed else "action.down", state.colors["text_secondary"]))
+    button.setIconSize(QSize(12, 12))
     button.setFixedSize(24, 24)
     button.setToolTip(tip)
     button.setAccessibleName(tip)
@@ -111,83 +110,36 @@ def _create_collapse_button(state: StageHeaderState, actions: StageHeaderActions
 
 
 def _create_title_label(state: StageHeaderState) -> QLabel:
-    title = QLabel(f"S{state.stage_idx + 1}  {state.stage_name}  ·  {state.step_count} 步")
-    title.setObjectName("StageHeaderTitle")
-    title.setMinimumWidth(0)
-    title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-    title.setToolTip(f"S{state.stage_idx + 1} {state.stage_name}\n点击阶段可作为新增步骤的默认归属")
-    return title
+    text = f"S{state.stage_idx + 1}  {state.stage_name}  ·  {state.step_count} 步"
+    return WorkspaceTitle(text, "StageHeaderTitle")
 
 
 def _create_actions_pill(
-    style: QStyle,
     state: StageHeaderState,
     actions: StageHeaderActions,
 ) -> QFrame:
     pill = QFrame()
     pill.setObjectName("stagePill")
     layout = QHBoxLayout(pill)
-    layout.setContentsMargins(6, 2, 6, 2)
+    layout.setContentsMargins(4, 0, 4, 0)
     layout.setSpacing(4)
-    layout.addWidget(
-        _create_stage_button(
-            style,
-            QStyle.StandardPixmap.SP_ArrowUp,
-            "上移阶段",
-            state.can_edit and not state.is_first,
-            lambda: actions.move_stage_order(state.stage_uid, -1),
-            state.can_edit,
-        )
-    )
-    layout.addWidget(
-        _create_stage_button(
-            style,
-            QStyle.StandardPixmap.SP_ArrowDown,
-            "下移阶段",
-            state.can_edit and not state.is_last,
-            lambda: actions.move_stage_order(state.stage_uid, +1),
-            state.can_edit,
-        )
-    )
-    layout.addWidget(
-        _create_stage_button(
-            style,
-            QStyle.StandardPixmap.SP_FileDialogNewFolder,
-            "在此阶段后插入新阶段",
-            state.can_edit,
-            lambda: actions.insert_stage_after(state.stage_uid),
-            state.can_edit,
-        )
-    )
-    layout.addWidget(
-        _create_stage_button(
-            style,
-            QStyle.StandardPixmap.SP_TitleBarMenuButton,
-            "阶段操作",
-            state.can_edit,
-            lambda: actions.show_stage_menu(state.stage_uid, pill.mapToGlobal(pill.rect().bottomLeft())),
-            state.can_edit,
-        )
-    )
+
+    def add_button(name, tip, callback, *, enabled=True):
+        button = QToolButton()
+        button.setObjectName("stagePillBtn")
+        button.setAutoRaise(True)
+        button.setFixedSize(26, 24)
+        button.setIconSize(QSize(13, 13))
+        button.setIcon(icon(name, state.colors["text_secondary"]))
+        button.setToolTip(tip if state.can_edit else f"{tip}（需要先开启编辑）")
+        button.setAccessibleName(tip)
+        button.setEnabled(state.can_edit and enabled)
+        button.clicked.connect(callback)
+        layout.addWidget(button)
+
+    uid = state.stage_uid
+    add_button("action.up", "上移阶段", lambda: actions.move_stage_order(uid, -1), enabled=not state.is_first)
+    add_button("action.down", "下移阶段", lambda: actions.move_stage_order(uid, 1), enabled=not state.is_last)
+    add_button("action.add", "在此阶段后插入新阶段", lambda: actions.insert_stage_after(uid))
+    add_button("action.more", "阶段操作", lambda: actions.show_stage_menu(uid, pill.mapToGlobal(pill.rect().bottomLeft())))
     return pill
-
-
-def _create_stage_button(
-    style: QStyle,
-    icon: QStyle.StandardPixmap,
-    tip: str,
-    enabled: bool,
-    on_click: Callable,
-    can_edit: bool,
-) -> QToolButton:
-    button = QToolButton()
-    button.setObjectName("stagePillBtn")
-    button.setAutoRaise(True)
-    button.setFixedSize(28, 28)
-    button.setIconSize(QSize(16, 16))
-    button.setIcon(style.standardIcon(icon))
-    button.setToolTip(f"{tip}\n（需要先开启编辑）" if (not can_edit and not enabled) else tip)
-    button.setAccessibleName(tip)
-    button.setEnabled(enabled)
-    button.clicked.connect(on_click)
-    return button

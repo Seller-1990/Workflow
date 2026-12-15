@@ -32,7 +32,7 @@ def build_table_stylesheet(colors: dict) -> str:
             }}
             QTableView::item {{
                 background: transparent;
-                padding: 4px 8px;
+                padding: 4px 5px;
                 color: {colors["text_primary"]};
             }}
             QTableView::item:selected {{

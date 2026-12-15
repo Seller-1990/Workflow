@@ -4,10 +4,10 @@
 import logging
 import sys
 import traceback
-from pathlib import Path
+from types import SimpleNamespace
 
-from PySide6.QtCore import QMimeData, QPoint, Qt, QTimer, Signal
-from PySide6.QtGui import QDrag, QFont, QPixmap
+from PySide6.QtCore import QEvent, QMimeData, QPoint, Qt, QTimer, Signal
+from PySide6.QtGui import QDrag, QPixmap
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -15,7 +15,6 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -23,6 +22,7 @@ from PySide6.QtWidgets import (
 from database import get_stage_order_map, get_steps_by_workflow, get_workflow_by_id, list_stages
 from duration_utils import format_duration_short
 from engine import WorkflowEngine
+from engine_core.stages import UNASSIGNED_STAGE_NAME
 from exceptions import WorkflowError
 from ui import workbench_board_build, workbench_card_build
 from ui.motion import SmoothProgressBar, can_animate, make_variant, mix_hex
@@ -32,7 +32,6 @@ from ui.workbench_board_constants import (
     COMPLETED_STATUSES,
     MIME_STEP_ID,
     QT_MAX_WIDGET_SIZE,
-    RESPONSIVE_WIDTH_BREAKPOINT,
     STAGE_LANE_BORDER_HEIGHT,
     STAGE_LANE_COMPACT_WIDTH,
     STAGE_LANE_GAP,
@@ -51,23 +50,23 @@ class StepCard(QFrame):
     """可点击、可拖拽的步骤卡片。"""
 
     selected = Signal(int)
-    ICON_SIZE_PX = 18
+    ICON_SIZE_PX = 16
 
-    def __init__(self, step, order_label: str, dep_text: str, parent=None):
+    def __init__(self, step, order_label: str, dep_text: str, parent=None, *, dark=False):
         super().__init__(parent)
         self.step_id = int(step.id)
         self.stage_uid = getattr(step, "stage_uid", "") or ""
         self._press_pos = QPoint()
         self._status = "idle"
         self._duration_seconds = None
-        # #11：左条换色 200ms 过渡状态
-        self._dark = False
+        self._dark = dark
         self._left_anim = None
         self._left_pair = None
         self._left_t = 1.0
         self.setObjectName("StepCard")
+        self.setProperty("selected", False)
         self.setProperty("stepStatus", "idle")
-        self.setProperty("stepType", TYPE_CLASSES.get(step.step_type, "python"))
+        self.setProperty("stepType", TYPE_CLASSES.get(step.step_type, step.step_type))
         if getattr(step, "is_gate", False):
             self.setProperty("checkpoint", True)
         self.setCursor(Qt.PointingHandCursor)
@@ -86,9 +85,12 @@ class StepCard(QFrame):
         self.updateGeometry()
 
     def set_selected(self, selected: bool) -> None:
+        if bool(self.property("selected")) == selected:
+            return
         self.setProperty("selected", bool(selected))
         self.style().unpolish(self)
         self.style().polish(self)
+        self.update()
 
     def set_status(self, status: str, *, refresh_geometry: bool = True) -> bool:
         next_status = status or "idle"
@@ -99,9 +101,10 @@ class StepCard(QFrame):
         self.setProperty("stepStatus", self._status)
         self.status_badge.setProperty("stepStatus", self._status)
         self.status_badge.setText(STATUS_LABELS.get(self._status, ""))
-        self.status_badge.setVisible(self._status in STATUS_LABELS)
-        if self._status == "running":
-            self.set_duration_seconds(None, refresh_geometry=refresh_geometry)
+        self.status_badge.setVisible(bool(self.status_badge.text()))
+        self.setAccessibleName(f"步骤：{self.step_name} {self.status_badge.text()}".rstrip())
+        if self._status in {"idle", "running"}:
+            self.set_duration_seconds(None, refresh_geometry=False)
         self.status_badge.style().unpolish(self.status_badge)
         self.status_badge.style().polish(self.status_badge)
         self.style().unpolish(self)
@@ -143,8 +146,7 @@ class StepCard(QFrame):
         if not self._left_pair:
             return
         color = mix_hex(self._left_pair[0], self._left_pair[1], t)
-        # 自身样式表优先于面板 QSS，只覆盖 border-left；结束后清空交还 QSS（终点色一致，无跳变）
-        self.setStyleSheet(f"#StepCard {{ border-left: 4px solid {color}; }}")
+        self.setStyleSheet(f"#StepCard {{ border-left-color: {color}; }}")
 
     def _clear_left_style(self) -> None:
         self._left_t = 1.0
@@ -180,7 +182,7 @@ class StepCard(QFrame):
         super().mouseReleaseEvent(event)
 
     def mouseMoveEvent(self, event):
-        if not event.buttons() & Qt.LeftButton:
+        if not event.buttons() & Qt.LeftButton or not self.property("dragEnabled"):
             return
         distance = (event.position().toPoint() - self._press_pos).manhattanLength()
         if distance < 8:
@@ -204,20 +206,15 @@ class StepCard(QFrame):
     def refresh_theme(self, dark: bool):
         """主题切换后按新主题重设图标颜色（颜色创建时烘焙，无法靠 QSS 更新）。"""
         from ui.icons import type_icon
+        if self._left_anim is not None and self._dark != dark:
+            self._left_anim.stop()
+            self._clear_left_style()
         self._dark = bool(dark)
         self.type_icon_label.setPixmap(
             type_icon(self._step_type, dark=dark).pixmap(self.ICON_SIZE_PX, self.ICON_SIZE_PX)
         )
         if self._is_gate:
             self.gate_icon_label.setPixmap(self._gate_pixmap(dark))
-
-    @staticmethod
-    def _subtitle(step, dep_text: str) -> str:
-        script = getattr(step, "script_path", "") or "未设置脚本 / 文件"
-        name = Path(script).name if script else script
-        if getattr(step, "is_gate", False):
-            return f"{name} · 检查点"
-        return f"{name} · {dep_text}"
 
 
 class StageLane(QFrame):
@@ -233,61 +230,18 @@ class StageLane(QFrame):
         self.index = index
         self._cards: list[StepCard] = []
         self.setObjectName("StageLane")
-        self.setAcceptDrops(True)
-        self.setCursor(Qt.PointingHandCursor)
-        self.setMinimumWidth(STAGE_LANE_MIN_WIDTH)
+        self.setProperty("selected", False)
+        self.setAcceptDrops(bool(stage.uid))
+        if stage.uid:
+            self.setCursor(Qt.PointingHandCursor)
         self.setFixedWidth(STAGE_LANE_MIN_WIDTH)
         self.setMinimumHeight(STAGE_LANE_MIN_HEIGHT)
         self.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
 
-        self.layout = QVBoxLayout(self)
-        self.layout.setContentsMargins(12, 12, 12, 12)
-        self.layout.setSpacing(10)
-
-        header = QHBoxLayout()
-        header.setContentsMargins(0, 0, 0, 0)
-        header.setSpacing(10)
-
-        title_box = QVBoxLayout()
-        title_box.setContentsMargins(0, 0, 0, 0)
-        title_box.setSpacing(2)
-        code = QLabel(f"S{index + 1}")
-        code.setObjectName("StageCode")
-        title_box.addWidget(code)
-        title = QLabel(stage.name)
-        title.setObjectName("StageTitle")
-        title.setMinimumWidth(0)
-        title.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
-        title.setToolTip(stage.name)
-        title_box.addWidget(title)
-        header.addLayout(title_box, stretch=1)
-
-        self.count_label = QLabel("0 步")
-        self.count_label.setObjectName("StageCount")
-        header.addWidget(self.count_label)
-        self.layout.addLayout(header)
-
-        # #9：阶段进度 250ms OutCubic 平滑；value() 仍返回逻辑值，不可见时直接到终态
-        self.progress = SmoothProgressBar()
-        self.progress.setObjectName("StageProgress")
-        self.progress.setRange(0, 100)
-        self.progress.setValue(0)
-        self.progress.setTextVisible(False)
-        self.progress.setFixedHeight(5)
-        self.progress.setProperty("stageStatus", "idle")
-        self.progress.setToolTip("阶段进度：0/0")
-        self.progress.setAccessibleName(f"阶段进度：S{index + 1} {stage.name}")
-        self.layout.addWidget(self.progress)
-
-        self.cards_box = QVBoxLayout()
-        self.cards_box.setContentsMargins(0, 0, 0, 0)
-        self.cards_box.setSpacing(10)
-        self.layout.addLayout(self.cards_box)
-
-        self.setToolTip(f"S{index + 1} {stage.name}\n点击选中阶段；拖入步骤可变更阶段或顺序")
-        self.setAccessibleName(f"阶段：S{index + 1} {stage.name}")
+        workbench_board_build.setup_lane(self, ui=sys.modules[__name__])
 
     def add_card(self, card: StepCard) -> None:
+        self.empty_label.hide()
         self._cards.append(card)
         self.cards_box.addWidget(card)
 
@@ -310,14 +264,11 @@ class StageLane(QFrame):
         return [card.step_id for card in self._cards]
 
     def set_lane_width(self, width: int) -> bool:
-        """任务13：响应式——动态调整泳道宽度。"""
+        """单行标签的高度与列宽无关。"""
         target = max(STAGE_LANE_COMPACT_WIDTH, int(width))
         if target == self.width():
             return False
         self.setFixedWidth(target)
-        self.setMinimumWidth(target)
-        self.refresh_minimum_height()
-        self.updateGeometry()
         return True
 
     def update_progress(self) -> bool:
@@ -354,9 +305,13 @@ class StageLane(QFrame):
         return "idle"
 
     def set_selected(self, selected: bool) -> None:
+        if bool(self.property("selected")) == selected:
+            return
         self.setProperty("selected", bool(selected))
-        self.style().unpolish(self)
-        self.style().polish(self)
+        self.code.setProperty("selected", selected)
+        self.code.style().unpolish(self.code)
+        self.code.style().polish(self.code)
+        self.code.update()
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.LeftButton:
@@ -440,24 +395,43 @@ class WorkbenchBoardPanel(QWidget):
         super().showEvent(event)
         self._queue_board_size_sync()
 
-    def resizeEvent(self, event):
-        super().resizeEvent(event)
-        self._queue_board_size_sync()
+    def eventFilter(self, watched, event):
+        if event.type() == QEvent.Resize and watched is self.scroll.viewport():
+            self._queue_board_size_sync()
+        return super().eventFilter(watched, event)
 
     def refresh_after_view_shown(self) -> None:
         self._refresh_board_layout()
-        self._queue_board_size_sync()
-        self._queue_selected_scroll()
+
+    def focusInEvent(self, event):
+        super().focusInEvent(event)
+        self._show_keyboard_focus(event.reason() != Qt.MouseFocusReason)
+
+    def focusOutEvent(self, event):
+        super().focusOutEvent(event)
+        self._show_keyboard_focus(False)
+
+    def _show_keyboard_focus(self, visible: bool):
+        self.selection_hint.setProperty("keyboardFocus", visible)
+        self.selection_hint.style().polish(self.selection_hint)
+        self.selection_hint.update()
 
     def refresh_theme(self, dark: bool):
         self._dark = bool(dark)
-        self.setStyleSheet(build_board_stylesheet(board_tokens(self._dark)))
+        colors = board_tokens(self._dark)
+        self.setStyleSheet(build_board_stylesheet(colors))
+        workbench_board_build.update_toolbar_icons(self, colors)
         for card in self._cards.values():
             card.refresh_theme(self._dark)
         self._refresh_button_state()
 
     def set_edit_enabled(self, enabled: bool):
-        self._edit_enabled = bool(enabled)
+        if self._edit_enabled != bool(enabled):
+            self._edit_enabled = bool(enabled)
+            for lane in self._lanes.values():
+                lane.setAcceptDrops(self._edit_enabled and bool(lane.stage_uid))
+            for card in self._cards.values():
+                card.setProperty("dragEnabled", self._edit_enabled)
         self._refresh_button_state()
 
     def load_workflow(self, workflow_id: int, *, steps=None, stages=None, workflow=None):
@@ -473,29 +447,31 @@ class WorkbenchBoardPanel(QWidget):
         stages = list_stages(workflow_id) if stages is None else stages
         steps = get_steps_by_workflow(workflow_id) if steps is None else steps
         workflow = get_workflow_by_id(workflow_id) if workflow is None else workflow
-        stage_map = get_stage_order_map(workflow_id)
+        stage_map = {s.uid: int(s.order or 0) for s in stages} if all(
+            hasattr(s, "order") for s in stages
+        ) else get_stage_order_map(workflow_id)
 
         stage_uids = {stage.uid for stage in stages}
         if self._selected_stage_uid not in stage_uids:
             self._selected_stage_uid = stages[0].uid if stages else ""
-        if not self._selected_stage_uid and stages:
-            self._selected_stage_uid = stages[0].uid
-
         batch_map, batch_error, batch_traceback = self._build_batch_map(workflow, steps, stage_map)
         ordered_steps = sorted(
             steps,
             key=lambda s: (int(stage_map.get(getattr(s, "stage_uid", ""), 0) or 0), s.order),
         )
         self._ordered_step_ids = [int(s.id) for s in ordered_steps]
-        lane_width = self._responsive_lane_width()
         steps_by_stage: dict[str, list] = {}
         for step in ordered_steps:
             stage_uid = getattr(step, "stage_uid", "") or ""
+            if stage_uid not in stage_uids:
+                stage_uid = ""
             steps_by_stage.setdefault(stage_uid, []).append(step)
 
+        if "" in steps_by_stage and "" not in stage_uids:
+            stages = [*stages, SimpleNamespace(uid="", name=UNASSIGNED_STAGE_NAME)]
         for idx, stage in enumerate(stages):
             lane = StageLane(stage, idx)
-            lane.set_lane_width(lane_width)
+            lane.setAcceptDrops(self._edit_enabled and bool(stage.uid))
             lane.selected.connect(self._on_lane_selected)
             lane.step_dropped.connect(self._on_step_dropped)
             self._lanes[stage.uid] = lane
@@ -505,8 +481,8 @@ class WorkbenchBoardPanel(QWidget):
                 dep_text = self._dep_summary(step)
                 batch_index = batch_map.get(int(step.id))
                 order_label = f"B{batch_index}" if batch_index is not None else "B?"
-                card = StepCard(step, order_label, dep_text)
-                card.refresh_theme(self._dark)
+                card = StepCard(step, order_label, dep_text, dark=self._dark)
+                card.setProperty("dragEnabled", self._edit_enabled)
                 card.selected.connect(self._on_card_selected)
                 lane.add_card(card)
                 card.refresh_minimum_height()
@@ -515,14 +491,18 @@ class WorkbenchBoardPanel(QWidget):
             lane.refresh_minimum_height()
 
         self.batch_warning.setText(batch_error or "")
-        self.batch_warning.setToolTip(batch_traceback)
+        self.batch_warning.setToolTip(plain_text_tooltip(batch_traceback))
         self.batch_warning.setVisible(bool(batch_error))
+        self.scroll.setVisible(bool(stages))
+        self.empty_state.setVisible(not stages)
         self._sync_board_minimum_size()
-        self.empty_state.setVisible(not steps)
         if self._selected_step_id in self._cards:
             self.select_step(self._selected_step_id, emit_signal=False)
+        elif self._selected_stage_uid:
+            self.select_stage(self._selected_stage_uid, emit_signal=False)
         else:
-            self.select_stage(self._selected_stage_uid or (stages[0].uid if stages else ""), emit_signal=False)
+            self._selected_step_id = None
+            self._set_hint(UNASSIGNED_STAGE_NAME if stages else "暂无阶段")
         self._refresh_button_state()
 
     def clear(self):
@@ -538,50 +518,48 @@ class WorkbenchBoardPanel(QWidget):
         self._ordered_step_ids.clear()
         self._clear_layout()
         self._sync_board_minimum_size()
-        self.selection_hint.setText("选择一个工作流后开始编排")
-        self.selection_hint.setToolTip(plain_text_tooltip(self.selection_hint.text()))
-        self.empty_state.setVisible(False)
+        self._set_hint("未选择工作流")
+        self.scroll.hide()
+        self.empty_state.show()
         self._refresh_button_state()
 
     def select_stage(self, stage_uid: str, emit_signal: bool = True):
-        if not stage_uid:
+        if not stage_uid or stage_uid not in self._lanes:
             return
-        self._selected_stage_uid = stage_uid
-        self._selected_step_id = None
-        for uid, lane in self._lanes.items():
-            lane.set_selected(uid == stage_uid)
-        for card in self._cards.values():
-            card.set_selected(False)
-        lane = self._lanes.get(stage_uid)
-        if lane:
-            self.selection_hint.setText(
-                f"已选中 S{lane.index + 1} {lane.stage_name}，新增步骤会加入该阶段"
-            )
-            self.selection_hint.setToolTip(plain_text_tooltip(self.selection_hint.text()))
-            self._queue_lane_scroll(stage_uid)
+        self._set_selection(stage_uid, None)
+        self._queue_lane_scroll(stage_uid)
         if emit_signal:
             self.stage_selected.emit(stage_uid)
 
     def select_step(self, step_id: int, emit_signal: bool = True):
         if step_id not in self._cards:
             return
-        self._selected_step_id = int(step_id)
-        stage_uid = self._step_stage.get(step_id, "")
-        if stage_uid:
-            self._selected_stage_uid = stage_uid
-        for uid, lane in self._lanes.items():
-            lane.set_selected(uid == stage_uid)
-        for sid, card in self._cards.items():
-            card.set_selected(sid == step_id)
-        lane = self._lanes.get(stage_uid)
-        if lane:
-            self.selection_hint.setText(
-                f"已选中 S{lane.index + 1} {lane.stage_name}，新增步骤会加入该阶段"
-            )
-            self.selection_hint.setToolTip(plain_text_tooltip(self.selection_hint.text()))
-            self._queue_step_scroll(step_id)
+        self._set_selection(self._step_stage[step_id], int(step_id))
+        self._queue_step_scroll(step_id)
         if emit_signal:
             self.step_selected.emit(step_id)
+
+    def _set_selection(self, stage_uid: str, step_id: int | None) -> None:
+        if self._selected_stage_uid != stage_uid and self._selected_stage_uid in self._lanes:
+            self._lanes[self._selected_stage_uid].set_selected(False)
+        if self._selected_step_id != step_id and self._selected_step_id in self._cards:
+            self._cards[self._selected_step_id].set_selected(False)
+        self._selected_stage_uid = stage_uid
+        self._selected_step_id = step_id
+        lane = self._lanes[stage_uid]
+        lane.set_selected(True)
+        hint = f"S{lane.index + 1}  {lane.stage_name}"
+        if step_id is not None:
+            card = self._cards[step_id]
+            card.set_selected(True)
+            name = getattr(card, "step_name", "")
+            if name:
+                hint += f"  /  {name}"
+        self._set_hint(hint)
+
+    def _set_hint(self, hint: str) -> None:
+        self.selection_hint.setText(hint)
+        self.setAccessibleName(f"阶段看板，{hint}")
 
     def selected_stage_uid(self) -> str:
         return self._selected_stage_uid or ""
@@ -626,15 +604,28 @@ class WorkbenchBoardPanel(QWidget):
                 self._sync_board_minimum_size()
 
     def keyPressEvent(self, event):
-        if event.key() == Qt.Key_Left:
-            if self._select_adjacent_stage(-1):
-                event.accept()
-                return
-        elif event.key() == Qt.Key_Right:
-            if self._select_adjacent_stage(1):
-                event.accept()
-                return
-        super().keyPressEvent(event)
+        key = event.key()
+        if event.modifiers() != Qt.NoModifier:
+            return super().keyPressEvent(event)
+        if key in (Qt.Key_Left, Qt.Key_Right):
+            self._select_adjacent_stage(-1 if key == Qt.Key_Left else 1)
+        elif key in (Qt.Key_Up, Qt.Key_Down):
+            self._select_adjacent_step(-1 if key == Qt.Key_Up else 1)
+        else:
+            return super().keyPressEvent(event)
+        event.accept()
+
+    def _select_adjacent_step(self, offset: int) -> None:
+        lane = self._lanes.get(self._selected_stage_uid)
+        if not lane:
+            return
+        ids = lane.ordered_step_ids()
+        if self._selected_step_id in ids:
+            index = ids.index(self._selected_step_id) + offset
+        else:
+            index = 0 if offset > 0 else len(ids) - 1
+        if 0 <= index < len(ids):
+            self.select_step(ids[index])
 
     def _request_add_step(self):
         if not self._workflow_id:
@@ -647,7 +638,9 @@ class WorkbenchBoardPanel(QWidget):
         self.add_stage_requested.emit(self._selected_stage_uid)
 
     def _on_step_dropped(self, step_id: int, target_stage_uid: str, before_step_id):
-        if not self._workflow_id or step_id not in self._ordered_step_ids:
+        if not self._workflow_id or step_id not in self._cards:
+            return
+        if not target_stage_uid or target_stage_uid not in self._lanes:
             return
         next_order = self._order_after_drop(step_id, target_stage_uid, before_step_id)
         self.reorder_requested.emit(step_id, target_stage_uid, next_order)
@@ -677,6 +670,7 @@ class WorkbenchBoardPanel(QWidget):
             item = self.board_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
+                widget.hide()
                 widget.deleteLater()
 
     def _sync_board_minimum_size(self) -> None:
@@ -687,7 +681,6 @@ class WorkbenchBoardPanel(QWidget):
             self.board_widget.updateGeometry()
             return
         margins = self.board_layout.contentsMargins()
-        # 任务13：响应式——窗口宽度 < 1200 时使用 COMPACT_WIDTH，否则 MIN_WIDTH
         lane_width = self._responsive_lane_width()
         for lane in self._lanes.values():
             lane.set_lane_width(lane_width)
@@ -707,27 +700,22 @@ class WorkbenchBoardPanel(QWidget):
         self.board_widget.updateGeometry()
 
     def _responsive_lane_width(self) -> int:
-        """任务13：根据窗口宽度返回阶段泳道宽度。
-
-        仅当 panel 真正嵌入到 MainWindow 中时才走响应式逻辑；
-        否则（测试场景下 panel 自身为 top-level）回退到默认宽度，避免抖动。
-        """
-        window = self.window()
-        if window is None or window is self:
+        """Fit complete columns into the space left by the sidebars and scrollbars."""
+        if not self._lanes or not self.scroll.isVisible():
             return STAGE_LANE_MIN_WIDTH
-        try:
-            win_width = int(window.width())
-        except Exception:
-            return STAGE_LANE_MIN_WIDTH
-        if win_width <= 0:
-            return STAGE_LANE_MIN_WIDTH
-        return STAGE_LANE_COMPACT_WIDTH if win_width < RESPONSIVE_WIDTH_BREAKPOINT else STAGE_LANE_MIN_WIDTH
+        span = self.scroll.viewport().width() + STAGE_LANE_GAP
+        capacity = max(1, span // (STAGE_LANE_COMPACT_WIDTH + STAGE_LANE_GAP))
+        columns = min(capacity, len(self._lanes))
+        width = span // columns - STAGE_LANE_GAP
+        if columns < capacity:
+            return min(STAGE_LANE_MIN_WIDTH, width)
+        return max(STAGE_LANE_COMPACT_WIDTH, width)
 
     def _queue_lane_scroll(self, stage_uid: str) -> None:
-        QTimer.singleShot(0, lambda uid=stage_uid: self._scroll_lane_into_view(uid))
+        QTimer.singleShot(0, self, lambda: self._scroll_lane_into_view(stage_uid))
 
     def _queue_step_scroll(self, step_id: int) -> None:
-        QTimer.singleShot(0, lambda sid=int(step_id): self._scroll_step_into_view(sid))
+        QTimer.singleShot(0, self, lambda: self._scroll_step_into_view(step_id))
 
     def _queue_board_size_sync(self) -> None:
         if not self._board_size_timer.isActive():
@@ -737,6 +725,7 @@ class WorkbenchBoardPanel(QWidget):
         for lane in self._lanes.values():
             lane.refresh_minimum_height()
         self._sync_board_minimum_size()
+        self._queue_selected_scroll()
 
     def _queue_selected_scroll(self) -> None:
         if self._selected_step_id in self._cards:
@@ -746,27 +735,24 @@ class WorkbenchBoardPanel(QWidget):
 
     def _scroll_lane_into_view(self, stage_uid: str) -> None:
         lane = self._lanes.get(stage_uid)
-        if lane:
-            self._scroll_widget_into_view(lane, vertical_margin=12)
+        if lane and stage_uid == self._selected_stage_uid and self._selected_step_id is None:
+            self._scroll_widget_into_view(lane.code)
 
     def _scroll_step_into_view(self, step_id: int) -> None:
         card = self._cards.get(int(step_id))
-        if card:
-            self._scroll_widget_into_view(card, vertical_margin=12)
+        if card and step_id == self._selected_step_id:
+            self._scroll_widget_into_view(card)
 
-    def _scroll_widget_into_view(self, widget: QWidget, *, vertical_margin: int = 12) -> None:
+    def _scroll_widget_into_view(self, widget: QWidget) -> None:
+        lane = self._lanes[self._selected_stage_uid]
         hbar = self.scroll.horizontalScrollBar()
-        viewport_width = self.scroll.viewport().width()
-        if hbar is not None and viewport_width > 0:
-            left = widget.mapTo(self.board_widget, QPoint(0, 0)).x()
-            right = left + widget.width()
-            current = hbar.value()
-            margin = 24
-            if left < current + margin:
-                hbar.setValue(max(hbar.minimum(), left - margin))
-            elif right > current + viewport_width - margin:
-                hbar.setValue(min(hbar.maximum(), right - viewport_width + margin))
-        self.scroll.ensureWidgetVisible(widget, 0, vertical_margin)
+        stride = lane.width() + STAGE_LANE_GAP
+        columns = max(1, (self.scroll.viewport().width() + STAGE_LANE_GAP) // stride)
+        # A splitter resize leaves the old pixel offset between two new columns.
+        first = round(hbar.value() / stride)
+        first = max(lane.index - columns + 1, min(first, lane.index))
+        hbar.setValue(first * stride)
+        self.scroll.ensureWidgetVisible(widget, 0, 10)
 
     def _select_adjacent_stage(self, offset: int) -> bool:
         stage_uids = list(self._lanes.keys())
@@ -774,7 +760,7 @@ class WorkbenchBoardPanel(QWidget):
             return False
         current = self._selected_stage_uid if self._selected_stage_uid in self._lanes else stage_uids[0]
         next_index = stage_uids.index(current) + offset
-        if next_index < 0 or next_index >= len(stage_uids):
+        if not 0 <= next_index < len(stage_uids) or not stage_uids[next_index]:
             return False
         self.select_stage(stage_uids[next_index])
         return True
@@ -790,14 +776,19 @@ class WorkbenchBoardPanel(QWidget):
         suffix = "" if enabled else "（需要先选择工作流并开启编辑模式）"
         self.btn_add_step.setToolTip(f"添加步骤到当前选中的阶段{suffix}")
         self.btn_add_stage.setToolTip(f"在当前阶段之后新增阶段{suffix}")
+        if not self._workflow_id:
+            self.empty_state.setText("在左侧新建或导入工作流" if self._edit_enabled else "开启顶部编辑开关，再从左侧新建或导入工作流")
+        elif not self._lanes:
+            self.empty_state.setText("点击“新阶段”开始编排" if enabled else "开启编辑后可添加第一个阶段")
 
     def _dep_summary(self, step) -> str:
-        deps = step.get_depends_on() if hasattr(step, "get_depends_on") else []
+        try:
+            deps = step.get_depends_on() if hasattr(step, "get_depends_on") else []
+        except WorkflowError:
+            return "上游依赖配置无效"
         if deps:
             return f"上游依赖：{len(deps)} 个步骤"
-        if getattr(step, "is_gate", False):
-            return "本阶段检查点"
-        return "无显式上游依赖"
+        return "本阶段检查点" if getattr(step, "is_gate", False) else "无显式上游依赖"
 
     def _build_batch_map(self, workflow, steps, stage_map: dict) -> tuple[dict[int, int], str, str]:
         if not workflow or not steps:

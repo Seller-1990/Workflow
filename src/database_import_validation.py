@@ -29,7 +29,7 @@ _NOTIFY_SCHEMA_FIELDS = {
 def validate_import_payload(data) -> dict:
     data = _expect_mapping(data, "$")
     version = data.get("version")
-    if not isinstance(version, int) or version != EXPORT_SCHEMA_VERSION:
+    if type(version) is not int or version != EXPORT_SCHEMA_VERSION:
         raise _json_error(
             "$.version",
             f"不支持的导入版本: {version!r}，当前仅支持 {EXPORT_SCHEMA_VERSION}",
@@ -48,7 +48,7 @@ def mark_risky_import_paths(workflow: Workflow, wf_data: dict) -> None:
     - 忽略 JSON 中同名内部字段（risky_paths_* 永不采信导入值）。
     - 不再向 description 追加旧文本标记（旧文本已不参与运行判定）。
     """
-    records = risk_path_review.collect_risk_paths(wf_data.get("steps", []))
+    records = risk_path_review.collect_risk_paths(wf_data.get("steps") or [])
     if not records:
         return
     workflow.risky_paths_review_required = 1
@@ -186,6 +186,8 @@ def _validate_stages(stages: list, wf_path: str) -> None:
     for stage_index, stage in enumerate(stages):
         stage_path = f"{wf_path}.stages[{stage_index}]"
         stage = _expect_mapping(stage, stage_path)
+        for field in ("uid", "name", "color"):
+            _expect_str_if_present(stage, field, stage_path)
         _expect_int_if_present(stage, "order", stage_path)
 
 
@@ -206,5 +208,5 @@ def _validate_steps(steps: list, wf_path: str) -> None:
         _expect_bool_if_present(step, "skip_on_success", step_path)
         _expect_optional_list(step, "args", step_path)
         _expect_str_list_if_present(step, "saved_run_args", step_path)
-        _expect_optional_list(step, "depends_on", step_path)
+        _expect_str_list_if_present(step, "depends_on", step_path)
         _expect_str_list_if_present(step, "output_paths", step_path)

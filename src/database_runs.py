@@ -49,11 +49,7 @@ def get_run_histories_by_workflow(
         query = session.query(RunHistory).filter(RunHistory.workflow_id == workflow_id)
         offset_value = max(0, int(offset or 0))
         limit_value = max(1, int(limit or 1))
-        results = query.order_by(RunHistory.id.desc()).offset(offset_value).limit(limit_value).all()
-        # F-01: get_session 现于块退出时 close，identity map 随 session 关闭清空，
-        # PF2 手工 expire 循环不再必要（且 close 后 expire 会产生 detached+expired
-        # 对象，反成隐患），移除。
-        return results
+        return query.order_by(RunHistory.id.desc()).offset(offset_value).limit(limit_value).all()
 
 
 def get_latest_run_history(
@@ -104,7 +100,7 @@ def update_run_history(run_history_id: int, **kwargs) -> Optional[RunHistory]:
             ).update(kwargs, synchronize_session=False)
             session.commit()
             if affected:
-                return session.query(RunHistory).get(run_history_id)
+                return session.get(RunHistory, run_history_id)
             return None
         run_history = session.query(RunHistory).filter(RunHistory.id == run_history_id).first()
         if run_history:
@@ -165,20 +161,19 @@ def get_recent_step_logs_for_step(workflow_id: int, step_id: int, limit: int = 2
     """
     from database import get_session
     with get_session() as session:
-        recent_run_ids_subq = (
+        recent_run_ids = (
             session.query(RunHistory.id)
             .filter(RunHistory.workflow_id == workflow_id)
             .order_by(RunHistory.id.desc())
             .limit(limit)
-            .subquery()
         )
         return (
             session.query(StepLog)
             .filter(
                 StepLog.step_id == step_id,
-                StepLog.run_history_id.in_(recent_run_ids_subq),
+                StepLog.run_history_id.in_(recent_run_ids),
             )
-            .order_by(StepLog.run_history_id.desc())
+            .order_by(StepLog.run_history_id.desc(), StepLog.id.desc())
             .all()
         )
 

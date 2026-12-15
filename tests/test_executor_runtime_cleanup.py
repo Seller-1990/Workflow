@@ -8,8 +8,11 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
+from executors.bat_executor import BatExecutor
 from executors.python_executor import PythonExecutor
 from executors.result_policy import ResultPolicyKeys
 from executors.sub_workflow_executor import SubWorkflowExecutor
@@ -112,6 +115,16 @@ def test_sub_workflow_executor_timeout_marks_orphan_risk(monkeypatch):
     assert nested_cancel_events
     assert nested_cancel_events[0] is not None
     assert nested_cancel_events[0].is_set() is True
+
+
+@pytest.mark.parametrize("executor_type, suffix", [(PythonExecutor, ".py"), (BatExecutor, ".bat")])
+def test_script_executor_rejects_null_byte_in_single_arg(tmp_path, executor_type, suffix):
+    script = tmp_path / f"job{suffix}"
+    script.touch()
+    result = executor_type().execute(str(script), args="bad\x00arg", log_dir=tmp_path / "logs")
+    assert result.exit_code == 1
+    assert result.error_message == "参数中不能包含空字符"
+    assert not (tmp_path / "logs").exists()
 
 
 def test_python_executor_timeout_cleans_up_process_resources(monkeypatch, tmp_path: Path):

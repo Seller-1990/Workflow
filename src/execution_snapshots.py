@@ -3,13 +3,12 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import sys
 from dataclasses import dataclass
 from typing import Optional
 
-from exceptions import ConfigurationError
+from database_step_validation import parse_step_args, parse_step_dependencies
 
 logger = logging.getLogger("risk_path_review")
 
@@ -54,37 +53,13 @@ class StepSnapshot:
     depends_on: Optional[str]
 
     def get_args(self) -> list:
-        """与 ORM Step.get_args() 同签名同行为（损坏 JSON 宽容降级为 []）。"""
-        if self.args:
-            try:
-                return json.loads(self.args)
-            except json.JSONDecodeError as exc:
-                _snapshot_logger().warning("步骤参数 JSON 解析失败: step=%s", self.uid)
-        return []
+        return parse_step_args(self.args, self.uid, _snapshot_logger())
 
     def get_saved_run_args(self) -> list:
-        """与 ORM Step.get_saved_run_args() 同签名同行为。"""
-        if self.saved_run_args:
-            try:
-                value = json.loads(self.saved_run_args)
-                if isinstance(value, list) and all(isinstance(arg, str) for arg in value):
-                    return value
-                _snapshot_logger().warning("步骤已保存运行参数不是字符串数组: step=%s", self.uid)
-            except json.JSONDecodeError as exc:
-                _snapshot_logger().warning("步骤已保存运行参数 JSON 解析失败: %s", exc)
-        return []
+        return parse_step_args(self.saved_run_args, self.uid, _snapshot_logger(), saved=True)
 
     def get_depends_on(self) -> list:
-        """与 ORM Step.get_depends_on() 同签名同行为（损坏数据抛 ConfigurationError）。"""
-        if not self.depends_on:
-            return []
-        try:
-            value = json.loads(self.depends_on)
-        except json.JSONDecodeError as exc:
-            raise ConfigurationError(f"步骤依赖 JSON 损坏: step={self.uid}") from exc
-        if not isinstance(value, list) or not all(isinstance(uid, str) for uid in value):
-            raise ConfigurationError(f"步骤依赖格式无效: step={self.uid}")
-        return value
+        return parse_step_dependencies(self.depends_on, self.uid)
 
 
 @dataclass(frozen=True)

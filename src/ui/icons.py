@@ -32,6 +32,11 @@ _ICON_MAP = {
     "sidebar.import": "fa5s.file-import",
     "sidebar.export": "fa5s.file-export",
     "sidebar.webhook": "fa5s.satellite-dish",
+    "workflow": "fa5s.project-diagram",
+    "view.board": "fa5s.columns",
+    "view.list": "fa5s.list-ul",
+    "run.more": "fa5s.chevron-down",
+    "type.bat": "fa5s.terminal",
     # 运行控制
     "run.start": "fa5s.play",
     "run.stop": "fa5s.stop",
@@ -57,6 +62,8 @@ _ICON_MAP = {
     "action.delete": "fa5s.trash-alt",
     "action.copy": "fa5s.copy",
     "action.more": "fa5s.ellipsis-h",
+    "action.up": "fa5s.chevron-up",
+    "action.down": "fa5s.chevron-down",
     "action.search": "fa5s.search",
     "action.clear": "fa5s.times",
     "action.add": "fa5s.plus",
@@ -90,15 +97,7 @@ def apply_icon_theme(dark: bool) -> None:
 
 
 def icon(name: str, color: str | None = None) -> QIcon:
-    """获取图标。
-
-    Args:
-        name: 图标键名（见 _ICON_MAP）
-        color: 颜色 hex，None 时用当前主题的 text_secondary
-
-    Returns:
-        QIcon（qtawesome 不可用时返回空 QIcon）
-    """
+    """按当前主题加载图标。"""
     if not _QTA_AVAILABLE:
         return QIcon()
     qta_key = _ICON_MAP.get(name)
@@ -129,6 +128,8 @@ def type_icon(step_type: str, dark: bool = False) -> QIcon:
     from ui.theme import TYPE_TOKENS_LIGHT, TYPE_TOKENS_DARK
 
     tokens = TYPE_TOKENS_DARK if dark else TYPE_TOKENS_LIGHT
+    if step_type == "bat":
+        return icon("type.bat", color=get_colors(dark)["text_secondary"])
     type_key = step_type if step_type in tokens else "python"
     icon_name = {
         "python": "type.python",
@@ -140,13 +141,7 @@ def type_icon(step_type: str, dark: bool = False) -> QIcon:
 
 
 def set_icon_button(button, name: str, color: str | None = None) -> None:
-    """便捷：为按钮设置图标，文字保留（图标在文字左侧）。
-
-    Args:
-        button: QPushButton / QToolButton / QAction
-        name: 图标键名
-        color: 颜色
-    """
+    """为按钮或操作设置图标，保留文字。"""
     button.setIcon(icon(name, color))
 
 
